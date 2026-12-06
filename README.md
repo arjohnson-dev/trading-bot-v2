@@ -26,87 +26,34 @@ Use the [service base address](https://trading-bot-v2-production-9674ff63.up.rai
 
 Each project receives only its selected symbols. Use one connection for the symbols a page needs. All routes permit browser requests from any origin, and the application imposes no listener cap or subscription rate limit.
 
-### 2. Build a FAKEPACA ticker in JavaScript
+### 2. Receive and display FAKEPACA prices
 
-Run this in your frontend's JavaScript entry point after the page has loaded. It creates a scrolling ticker, displays incoming prices and trade times, and reports the test feed's connection status.
+Run this JavaScript after the page has loaded. It connects to FAKEPACA and displays each received price:
 
 ```javascript
 const api = 'https://trading-bot-v2-production-9674ff63.up.railway.app';
-const panel = document.createElement('section');
-const viewport = document.createElement('div');
-const track = document.createElement('div');
-const status = document.createElement('p');
-
-viewport.style.cssText = 'overflow:hidden;background:#101827;color:white;border-radius:8px';
-track.style.display = 'flex';
-status.setAttribute('role', 'status');
-status.textContent = 'Connecting to FAKEPACA…';
-
-// Identical copies let the ticker scroll continuously without a visible jump.
-const labels = [0, 1].map(copy => {
-  const label = document.createElement('span');
-  label.style.cssText = 'flex:0 0 100%;box-sizing:border-box;padding:16px;white-space:nowrap;text-align:center';
-  label.textContent = 'Waiting for a price…';
-  if (copy === 1) label.setAttribute('aria-hidden', 'true');
-  track.append(label);
-  return label;
-});
-viewport.append(track);
-panel.append(viewport, status);
-document.body.append(panel);
-
-const animation = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  ? null
-  : track.animate(
-      [{ transform: 'translateX(0)' }, { transform: 'translateX(-100%)' }],
-      { duration: 18000, iterations: Infinity }
-    );
-
-const prices = new Map();
+const ticker = document.body.appendChild(document.createElement('div'));
 const stream = new EventSource(`${api}/api/v1/tickers/test/stream`);
 
 stream.addEventListener('ticker.updated', event => {
-  for (const trade of JSON.parse(event.data).data) prices.set(trade.symbol, trade);
-  const text = [...prices.values()].map(trade =>
-    `${trade.symbol} $${trade.price.toFixed(2)} · ${new Date(trade.timestamp).toLocaleTimeString()}`
-  ).join('     •     ');
-  labels.forEach(label => { label.textContent = text; });
+  const trade = JSON.parse(event.data).data[0];
+  ticker.textContent = `${trade.symbol}: $${trade.price.toFixed(2)}`;
 });
-
-stream.addEventListener('status', event => {
-  status.textContent = JSON.parse(event.data).testConnected
-    ? 'Receiving FAKEPACA test prices'
-    : 'Waiting for the test feed to reconnect…';
-});
-
-stream.onerror = () => {
-  status.textContent = stream.readyState === EventSource.CLOSED
-    ? 'Stream unavailable. Check the service URL and deployment.'
-    : 'Connection interrupted. Reconnecting…';
-};
-
-function disconnect() {
-  stream.close();
-  animation?.cancel();
-  status.textContent = 'Disconnected';
-}
-window.addEventListener('pagehide', disconnect, { once: true });
-// In a component-based app, also call disconnect() when the component unmounts.
 ```
 
-Keep the `Map` when displaying several stocks: a batch contains changed symbols, so replacing the entire display with each batch could remove unchanged prices. Updating text inside existing ticker elements also avoids restarting the scrolling animation on each event.
+The event contains a `data` array. This test stream contains only FAKEPACA, so the example reads the first trade.
 
-A complete [standalone ticker example](examples/live-ticker.html) is available with service-address and symbol controls.
+A complete [standalone ticker example](examples/live-ticker.html) is available separately.
 
 ### 3. Switch to production prices
 
 Change the `EventSource` URL to your chosen filter:
 
 ```javascript
-const stream = new EventSource(`${api}/api/v1/tickers/stream?symbols=NVDA,AAPL`);
+const stream = new EventSource(`${api}/api/v1/tickers/stream?symbols=NVDA`);
 ```
 
-Use `connected` from the `status` event for production-feed status; the FAKEPACA example uses `testConnected`. The price-handling code works for either route.
+For several stocks, use a comma-separated filter such as `symbols=NVDA,AAPL` and process every entry in each event's `data` array. Batches omit unchanged symbols, so retain their previous values in your display.
 
 Production updates require the service's production feed to be enabled and receiving trades. FAKEPACA runs separately and is enabled by default, including outside market hours. Inspect trade timestamps: a connected feed can still have an old cached price when no new trades arrive.
 
