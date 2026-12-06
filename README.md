@@ -2,6 +2,8 @@
 
 ASP.NET Core API for stock symbols and stored five-minute bars, with live Alpaca ingestion and signed outbound webhooks for personal projects.
 
+Application source lives in `src/api`, with verification projects in `tests` and standalone utilities in `tools`.
+
 ```text
 Website / other project --GET--> HTTP API --read--> Supabase five_minute_bars
 Alpaca --trades--> live cache --one-second batches--> your webhook receiver
@@ -20,7 +22,7 @@ Requires a .NET 10 SDK. From the repository root:
 
 ```powershell
 dotnet build trading-bot-v2.sln -warnaserror
-dotnet run --project trading-bot-v2/trading-bot-v2.csproj
+dotnet run --project src/api/api.csproj
 ```
 
 The default base URL is **http://localhost:5000**. Startup serves HTTP continuously; it no longer runs a connection sample and exits. Live ingestion and outbound delivery are disabled by default, so the historical API can run on its own.
@@ -35,14 +37,14 @@ curl.exe "http://localhost:5000/api/v1/tickers/NVDA/bars?limit=10"
 To use another listening URL:
 
 ```powershell
-dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --urls http://127.0.0.1:5001
+dotnet run --project src/api/api.csproj -- --urls http://127.0.0.1:5001
 ```
 
 Keep the default loopback binding for local work. When deploying, configure your hosting, HTTPS, and access controls for your personal projects. This app does not issue consumer API keys or implement user login.
 
 ## Configuration and secrets
 
-[appsettings.json](trading-bot-v2/appsettings.json) contains nonsecret defaults. For the HTTP host, .NET user secrets override those defaults; environment variables override user secrets; command-line configuration overrides both. Environment names use double underscores, such as `Live__Enabled`. The host loads settings from the compiled/published output directory, where the build copies `appsettings.json`.
+[appsettings.json](src/api/appsettings.json) contains nonsecret defaults. For the HTTP host, .NET user secrets override those defaults; environment variables override user secrets; command-line configuration overrides both. Environment names use double underscores, such as `Live__Enabled`. The host loads settings from the compiled/published output directory, where the build copies `appsettings.json`.
 
 | Setting | Default | Used for |
 | --- | --- | --- |
@@ -60,10 +62,10 @@ Invalid live feed settings, missing Alpaca credentials when enabling live ingest
 The existing local Alpaca and Supabase secrets are reused. If setting up another machine:
 
 ```powershell
-dotnet user-secrets set "Supabase:Url" "https://YOUR-PROJECT.supabase.co" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Supabase:SecretKey" "YOUR_BACKEND_SECRET_KEY" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Alpaca:Key" "YOUR_ALPACA_KEY_ID" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Alpaca:Secret" "YOUR_ALPACA_SECRET" --project trading-bot-v2/trading-bot-v2.csproj
+dotnet user-secrets set "Supabase:Url" "https://YOUR-PROJECT.supabase.co" --project src/api/api.csproj
+dotnet user-secrets set "Supabase:SecretKey" "YOUR_BACKEND_SECRET_KEY" --project src/api/api.csproj
+dotnet user-secrets set "Alpaca:Key" "YOUR_ALPACA_KEY_ID" --project src/api/api.csproj
+dotnet user-secrets set "Alpaca:Secret" "YOUR_ALPACA_SECRET" --project src/api/api.csproj
 ```
 
 Use a Supabase backend secret key (`sb_secret_...`) or compatible legacy service-role key. The app sends it through the `apikey` header and never returns it to API consumers. No publishable/anon key is needed in your websites. See [Supabase's key guidance](https://supabase.com/docs/guides/getting-started/api-keys).
@@ -73,7 +75,7 @@ The API reads the existing `public.five_minute_bars` schema. The schema replacem
 For a browser project on a different origin, configure its exact origin and restart the API:
 
 ```powershell
-dotnet user-secrets set "Api:AllowedOrigins:0" "http://localhost:3000" --project trading-bot-v2/trading-bot-v2.csproj
+dotnet user-secrets set "Api:AllowedOrigins:0" "http://localhost:3000" --project src/api/api.csproj
 ```
 
 CORS allows configured origins to make GET requests; it is not authentication. No browser credentials or privileged keys should be included in requests.
@@ -103,7 +105,7 @@ Symbols are trimmed and normalized to uppercase. Historical routes accept only t
 }
 ```
 
-[TickerCatalog.cs](trading-bot-v2/TickerCatalog.cs) preserves a fixed November 25, 2026 snapshot of the [2026 YTD dollar-volume ranking](https://gainbot.ai/market-movers/ytd/active). It does not refresh automatically.
+[TickerCatalog.cs](src/api/TickerCatalog.cs) preserves a fixed November 25, 2026 snapshot of the [2026 YTD dollar-volume ranking](https://gainbot.ai/market-movers/ytd/active). It does not refresh automatically.
 
 ### Historical bars
 
@@ -180,9 +182,9 @@ History storage failures return Problem Details JSON without exposing upstream r
 ## Enable live data
 
 ```powershell
-dotnet user-secrets set "Live:Enabled" "true" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Live:Feed" "iex" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet run --project trading-bot-v2/trading-bot-v2.csproj
+dotnet user-secrets set "Live:Enabled" "true" --project src/api/api.csproj
+dotnet user-secrets set "Live:Feed" "iex" --project src/api/api.csproj
+dotnet run --project src/api/api.csproj
 ```
 
 Live feeds are `iex`, `sip`, or `test`. IEX is the default production choice; feed access depends on your Alpaca account. SIP history from the completed import remains available independently of live SIP entitlement. The same service subscribes to all 25 production stocks and maintains one connection, reconnecting after interruptions. Avoid running multiple processes against an account with a one-stream connection limit. See [Alpaca's stock-stream documentation](https://docs.alpaca.markets/us/docs/real-time-stock-pricing-data).
@@ -211,10 +213,10 @@ Receivers are trusted server configuration, not public registrations. There is n
 Once that project has an HTTPS endpoint, set:
 
 ```powershell
-dotnet user-secrets set "Live:Targets:0:Name" "my-project" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Live:Targets:0:Url" "https://YOUR-PROJECT.example/webhooks/ticker" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Live:Targets:0:Secret" "YOUR_RANDOM_SIGNING_SECRET_AT_LEAST_32_CHARACTERS" --project trading-bot-v2/trading-bot-v2.csproj
-dotnet user-secrets set "Live:Targets:0:Symbols:0" "NVDA" --project trading-bot-v2/trading-bot-v2.csproj
+dotnet user-secrets set "Live:Targets:0:Name" "my-project" --project src/api/api.csproj
+dotnet user-secrets set "Live:Targets:0:Url" "https://YOUR-PROJECT.example/webhooks/ticker" --project src/api/api.csproj
+dotnet user-secrets set "Live:Targets:0:Secret" "YOUR_RANDOM_SIGNING_SECRET_AT_LEAST_32_CHARACTERS" --project src/api/api.csproj
+dotnet user-secrets set "Live:Targets:0:Symbols:0" "NVDA" --project src/api/api.csproj
 ```
 
 Also enable `Live:Enabled`, select the feed, and restart. Use uppercase symbols. An absent/empty `Symbols` list means all subscribed stocks; add indices 1, 2, etc. to filter more stocks. Add `Targets:1`, etc. for more receivers. Target changes require restart. HTTPS is required except for HTTP loopback development URLs. URL credentials, query strings, and fragments are rejected; redirects are not followed. Use the signing secret for verification, rather than URL tokens.
@@ -333,8 +335,8 @@ It uses ports 5099 and 5138, a temporary signing secret passed through process e
 Additional CLI commands:
 
 ```powershell
-dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --list-tickers
-dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --test-connection
+dotnet run --project src/api/api.csproj -- --list-tickers
+dotnet run --project src/api/api.csproj -- --test-connection
 ```
 
 The second command runs a bounded, single-trade `FAKEPACA` connection check and exits. That legacy connection-check path reads Alpaca credentials from .NET user secrets only; the HTTP host and standalone recovery tool also support environment variables. XML IntelliSense documentation remains enabled for public C# APIs.
@@ -359,11 +361,11 @@ The second command runs a bounded, single-trade `FAKEPACA` connection check and 
 
 | Path | Responsibility |
 | --- | --- |
-| [ApiApplication.cs](trading-bot-v2/Api/ApiApplication.cs) | HTTP host, validation, CORS, and routes |
-| [SupabaseBarRepository.cs](trading-bot-v2/Api/SupabaseBarRepository.cs) | Stored history reads and live-bar upserts |
-| [FiveMinuteBar.cs](trading-bot-v2/Api/FiveMinuteBar.cs) | Five-minute bar model and repository contract |
-| [MarketDataService.cs](trading-bot-v2/Live/MarketDataService.cs) | Live connection, reconnects, and production-bar persistence |
-| [FiveMinuteBarAggregator.cs](trading-bot-v2/Live/FiveMinuteBarAggregator.cs) | Bounded source-minute aggregation and late corrections |
-| [LiveState.cs](trading-bot-v2/Live/LiveState.cs) | Latest-price cache and bounded batch coalescing |
-| [WebhookService.cs](trading-bot-v2/Live/WebhookService.cs) | Signed outbound delivery and retries |
+| [ApiApplication.cs](src/api/Api/ApiApplication.cs) | HTTP host, validation, CORS, and routes |
+| [SupabaseBarRepository.cs](src/api/Api/SupabaseBarRepository.cs) | Stored history reads and live-bar upserts |
+| [FiveMinuteBar.cs](src/api/Api/FiveMinuteBar.cs) | Five-minute bar model and repository contract |
+| [MarketDataService.cs](src/api/Live/MarketDataService.cs) | Live connection, reconnects, and production-bar persistence |
+| [FiveMinuteBarAggregator.cs](src/api/Live/FiveMinuteBarAggregator.cs) | Bounded source-minute aggregation and late corrections |
+| [LiveState.cs](src/api/Live/LiveState.cs) | Latest-price cache and bounded batch coalescing |
+| [WebhookService.cs](src/api/Live/WebhookService.cs) | Signed outbound delivery and retries |
 | [tools/Backfill2026](tools/Backfill2026/README.md) | Archived, disabled-by-default recovery tool |

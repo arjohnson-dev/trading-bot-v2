@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repoPath = Split-Path $PSScriptRoot -Parent
-$appDll = Join-Path $repoPath 'trading-bot-v2\bin\Debug\net10.0\trading-bot-v2.dll'
+$appDll = Join-Path $repoPath 'src\api\bin\Debug\net10.0\api.dll'
 if (-not (Test-Path -LiteralPath $appDll)) { throw 'Build the solution first.' }
 $signingSecret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 $receiverProcess = $null
