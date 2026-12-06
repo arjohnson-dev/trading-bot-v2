@@ -1,0 +1,159 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>trading-bot-v2</name>
+    </assembly>
+    <members>
+        <member name="T:AlpacaConnectionManager">
+            <summary>
+            Exchanges market-data messages with Alpaca's test stream over a WebSocket.
+            </summary>
+            <remarks>
+            Connect before subscribing or receiving messages. Connection, authentication, and
+            subscription responses are returned by <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> along with trade data.
+            </remarks>
+        </member>
+        <member name="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)">
+            <summary>
+            Opens the test-stream connection and sends the configured Alpaca credentials.
+            </summary>
+            <param name="cancellationToken">A token that can cancel connecting or sending credentials.</param>
+            <returns>A task that completes when the authentication request has been sent.</returns>
+            <remarks>
+            This method does not read or validate the server's authentication response.
+            Use <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> to read the connection and authentication responses.
+            </remarks>
+            <exception cref="T:System.Net.WebSockets.WebSocketException">The WebSocket connection or send operation fails.</exception>
+            <exception cref="T:System.OperationCanceledException">The operation is canceled.</exception>
+        </member>
+        <member name="M:AlpacaConnectionManager.SubscribeToTradesAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Sends a request to receive trade updates for a ticker symbol.
+            </summary>
+            <param name="tickerSymbol">The ticker symbol to include in the trade subscription.</param>
+            <param name="cancellationToken">A token that can cancel sending the subscription request.</param>
+            <returns>A task that completes when the subscription request has been sent.</returns>
+            <remarks>
+            Call <see cref="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)"/> and read the authentication response before subscribing.
+            Use <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> to read the server's subscription response.
+            </remarks>
+            <exception cref="T:System.InvalidOperationException">The WebSocket is not open.</exception>
+            <exception cref="T:System.Net.WebSockets.WebSocketException">The WebSocket send operation fails.</exception>
+            <exception cref="T:System.OperationCanceledException">The operation is canceled.</exception>
+        </member>
+        <member name="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)">
+            <summary>
+            Receives one complete text message from the Alpaca stream.
+            </summary>
+            <param name="cancellationToken">A token that can cancel waiting for or receiving the message.</param>
+            <returns>A task whose result is the UTF-8 text of the message, without parsing its JSON payload.</returns>
+            <remarks>
+            A message may contain a connection response, authentication response, subscription response,
+            error, or market data. Fragmented messages are assembled before decoding.
+            </remarks>
+            <exception cref="T:System.InvalidOperationException">The WebSocket is not open for receiving.</exception>
+            <exception cref="T:System.Net.WebSockets.WebSocketException">
+            The server closes the connection, a non-text message arrives, or the receive operation fails.
+            </exception>
+            <exception cref="T:System.OperationCanceledException">The operation is canceled.</exception>
+        </member>
+        <member name="M:AlpacaConnectionManager.Dispose">
+            <summary>
+            Releases the underlying WebSocket and its resources.
+            </summary>
+            <remarks>This does not perform a graceful WebSocket closing handshake.</remarks>
+        </member>
+        <member name="M:AlpacaConnectionManager.SendMessageAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Encodes a message as UTF-8 and sends it as a single WebSocket text message.
+            </summary>
+            <param name="message">The serialized JSON message to send.</param>
+            <param name="cancellationToken">A token that can cancel the send operation.</param>
+            <returns>A task that completes when the message has been sent.</returns>
+        </member>
+        <member name="T:ConnectionManager">
+            <summary>
+            Defines asynchronous connection setup, message reception, and resource cleanup.
+            </summary>
+        </member>
+        <member name="M:ConnectionManager.ConnectAsync(System.Threading.CancellationToken)">
+            <summary>
+            Establishes the connection and performs the implementation's connection setup.
+            </summary>
+            <param name="cancellationToken">A token used to cancel connection setup.</param>
+            <returns>A task that completes when connection setup has finished.</returns>
+            <exception cref="T:System.OperationCanceledException">
+            The operation is canceled through <paramref name="cancellationToken"/>.
+            </exception>
+        </member>
+        <member name="M:ConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)">
+            <summary>
+            Receives the next complete message from the connection.
+            </summary>
+            <param name="cancellationToken">A token used to cancel message reception.</param>
+            <returns>A task whose result contains the received message.</returns>
+            <exception cref="T:System.OperationCanceledException">
+            The operation is canceled through <paramref name="cancellationToken"/>.
+            </exception>
+        </member>
+        <member name="M:ConnectionManager.Dispose">
+            <summary>
+            Releases the resources owned by the connection manager.
+            </summary>
+        </member>
+        <member name="T:CredentialsManager">
+            <summary>
+            Provides the Alpaca API credentials stored in this application's user secrets.
+            </summary>
+            <remarks>
+            Credentials are loaded once when the shared instance is initialized. The user secrets
+            associated with <c>Program</c> must contain <c>Alpaca:Key</c> and <c>Alpaca:Secret</c>.
+            </remarks>
+        </member>
+        <member name="P:CredentialsManager.Instance">
+            <summary>
+            Gets the shared instance containing the loaded Alpaca credentials.
+            </summary>
+        </member>
+        <member name="P:CredentialsManager.KeyId">
+            <summary>
+            Gets the Alpaca API key identifier from the <c>Alpaca:Key</c> user secret.
+            </summary>
+        </member>
+        <member name="P:CredentialsManager.Secret">
+            <summary>
+            Gets the Alpaca API secret from the <c>Alpaca:Secret</c> user secret.
+            </summary>
+        </member>
+        <member name="M:CredentialsManager.#ctor">
+            <summary>
+            Loads the required Alpaca credentials from this application's user secrets.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">
+            The <c>Alpaca:Key</c> or <c>Alpaca:Secret</c> user secret is missing.
+            </exception>
+        </member>
+        <member name="T:TickerCatalog">
+            <summary>Provides the application's stock watchlist and connection-test symbol.</summary>
+            <remarks>
+            Fixed snapshot of Gainbot's 2026 year-to-date most-active US common stocks,
+            ranked by dollar trading volume as of November 25, 2026 close.
+            This is not a completed full-year ranking and does not refresh automatically.
+            Source: https://gainbot.ai/market-movers/ytd/active
+            </remarks>
+        </member>
+        <member name="F:TickerCatalog.TestSymbol">
+            <summary>Alpaca's synthetic symbol, used only with its test-stream endpoint.</summary>
+        </member>
+        <member name="P:TickerCatalog.Stocks">
+            <summary>Gets the 25 stock symbols in descending order of YTD dollar trading volume.</summary>
+        </member>
+        <member name="P:TickerCatalog.All">
+            <summary>Gets all 26 symbols, with the connection-test symbol last.</summary>
+            <remarks>
+            This catalog is not a subscription payload. Subscribe to <see cref="P:TickerCatalog.Stocks"/>
+            on a live feed and <see cref="F:TickerCatalog.TestSymbol"/> on the test feed.
+            </remarks>
+        </member>
+    </members>
+</doc>
