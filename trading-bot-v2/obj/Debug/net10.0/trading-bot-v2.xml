@@ -9,8 +9,8 @@
             Exchanges market-data messages with Alpaca's test stream over a WebSocket.
             </summary>
             <remarks>
-            Connect before subscribing or receiving messages. Connection, authentication, and
-            subscription responses are returned by <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> along with trade data.
+            Connect before subscribing or receiving messages. Connection and authentication responses
+            are validated during setup; subscription responses are returned alongside trade data.
             </remarks>
         </member>
         <member name="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)">
@@ -18,10 +18,9 @@
             Opens the test-stream connection and sends the configured Alpaca credentials.
             </summary>
             <param name="cancellationToken">A token that can cancel connecting or sending credentials.</param>
-            <returns>A task that completes when the authentication request has been sent.</returns>
+            <returns>A task that completes after the server confirms authentication.</returns>
             <remarks>
-            This method does not read or validate the server's authentication response.
-            Use <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> to read the connection and authentication responses.
+            Consumes the connection and authentication responses with a 15-second setup timeout.
             </remarks>
             <exception cref="T:System.Net.WebSockets.WebSocketException">The WebSocket connection or send operation fails.</exception>
             <exception cref="T:System.OperationCanceledException">The operation is canceled.</exception>
@@ -34,10 +33,11 @@
             <param name="cancellationToken">A token that can cancel sending the subscription request.</param>
             <returns>A task that completes when the subscription request has been sent.</returns>
             <remarks>
-            Call <see cref="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)"/> and read the authentication response before subscribing.
+            Await <see cref="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)"/> before subscribing.
             Use <see cref="M:AlpacaConnectionManager.ReceiveMessageAsync(System.Threading.CancellationToken)"/> to read the server's subscription response.
             </remarks>
-            <exception cref="T:System.InvalidOperationException">The WebSocket is not open.</exception>
+            <exception cref="T:System.InvalidOperationException">Authentication has not completed or the WebSocket is not open.</exception>
+            <exception cref="T:System.ArgumentException">The ticker symbol is missing or blank.</exception>
             <exception cref="T:System.Net.WebSockets.WebSocketException">The WebSocket send operation fails.</exception>
             <exception cref="T:System.OperationCanceledException">The operation is canceled.</exception>
         </member>

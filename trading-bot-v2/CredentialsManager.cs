@@ -9,10 +9,11 @@ using Microsoft.Extensions.Configuration;
 /// </remarks>
 public sealed class CredentialsManager
 {
+    private static readonly Lazy<CredentialsManager> instance = new(() => new CredentialsManager());
     /// <summary>
     /// Gets the shared instance containing the loaded Alpaca credentials.
     /// </summary>
-    public static CredentialsManager Instance { get; } = new();
+    public static CredentialsManager Instance => instance.Value;
 
     /// <summary>
     /// Gets the Alpaca API key identifier from the <c>Alpaca:Key</c> user secret.
@@ -41,5 +42,8 @@ public sealed class CredentialsManager
 
         Secret = configuration["Alpaca:Secret"]
             ?? throw new InvalidOperationException("Missing Alpaca:Secret user secret.");
+
+        if (string.IsNullOrWhiteSpace(KeyId) || string.IsNullOrWhiteSpace(Secret))
+            throw new InvalidOperationException("Alpaca:Key and Alpaca:Secret must not be blank.");
     }
 }

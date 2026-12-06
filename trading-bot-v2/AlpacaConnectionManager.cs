@@ -6,8 +6,8 @@ using System.Text.Json;
 /// Exchanges market-data messages with Alpaca's test stream over a WebSocket.
 /// </summary>
 /// <remarks>
-/// Connect before subscribing or receiving messages. Connection, authentication, and
-/// subscription responses are returned by <see cref="ReceiveMessageAsync"/> along with trade data.
+/// Connect before subscribing or receiving messages. Connection and authentication responses
+/// are validated during setup; subscription responses are returned alongside trade data.
 /// </remarks>
 public sealed class AlpacaConnectionManager : ConnectionManager
 {
@@ -16,30 +16,36 @@ public sealed class AlpacaConnectionManager : ConnectionManager
     private const string AuthenticationAction = "auth";
     private const string SubscribeAction = "subscribe";
     private readonly ClientWebSocket socket = new();
+    private bool authenticated;
 
     /// <summary>
     /// Opens the test-stream connection and sends the configured Alpaca credentials.
     /// </summary>
     /// <param name="cancellationToken">A token that can cancel connecting or sending credentials.</param>
-    /// <returns>A task that completes when the authentication request has been sent.</returns>
+    /// <returns>A task that completes after the server confirms authentication.</returns>
     /// <remarks>
-    /// This method does not read or validate the server's authentication response.
-    /// Use <see cref="ReceiveMessageAsync"/> to read the connection and authentication responses.
+    /// Consumes the connection and authentication responses with a 15-second setup timeout.
     /// </remarks>
     /// <exception cref="WebSocketException">The WebSocket connection or send operation fails.</exception>
     /// <exception cref="OperationCanceledException">The operation is canceled.</exception>
     public override async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
-        await socket.ConnectAsync(new Uri(StreamUri), cancellationToken);
+        var credentials = CredentialsManager.Instance;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        await socket.ConnectAsync(new Uri(StreamUri), timeout.Token);
+        await ReadSuccessAsync("connected", timeout.Token);
 
         string authenticationMessage = JsonSerializer.Serialize(new
         {
             action = AuthenticationAction,
-            key = CredentialsManager.Instance.KeyId,
-            secret = CredentialsManager.Instance.Secret
+            key = credentials.KeyId,
+            secret = credentials.Secret
         });
 
-        await SendMessageAsync(authenticationMessage, cancellationToken);
+        await SendMessageAsync(authenticationMessage, timeout.Token);
+        await ReadSuccessAsync("authenticated", timeout.Token);
+        authenticated = true;
     }
 
     /// <summary>
@@ -49,16 +55,19 @@ public sealed class AlpacaConnectionManager : ConnectionManager
     /// <param name="cancellationToken">A token that can cancel sending the subscription request.</param>
     /// <returns>A task that completes when the subscription request has been sent.</returns>
     /// <remarks>
-    /// Call <see cref="ConnectAsync"/> and read the authentication response before subscribing.
+    /// Await <see cref="ConnectAsync"/> before subscribing.
     /// Use <see cref="ReceiveMessageAsync"/> to read the server's subscription response.
     /// </remarks>
-    /// <exception cref="InvalidOperationException">The WebSocket is not open.</exception>
+    /// <exception cref="InvalidOperationException">Authentication has not completed or the WebSocket is not open.</exception>
+    /// <exception cref="ArgumentException">The ticker symbol is missing or blank.</exception>
     /// <exception cref="WebSocketException">The WebSocket send operation fails.</exception>
     /// <exception cref="OperationCanceledException">The operation is canceled.</exception>
     public async Task SubscribeToTradesAsync(
         string tickerSymbol,
         CancellationToken cancellationToken = default)
     {
+        if (!authenticated) throw new InvalidOperationException("Connect and authenticate before subscribing.");
+        if (string.IsNullOrWhiteSpace(tickerSymbol)) throw new ArgumentException("A ticker symbol is required.", nameof(tickerSymbol));
         string subscriptionMessage = JsonSerializer.Serialize(new
         {
             action = SubscribeAction,
@@ -117,6 +126,22 @@ public sealed class AlpacaConnectionManager : ConnectionManager
     /// </summary>
     /// <remarks>This does not perform a graceful WebSocket closing handshake.</remarks>
     public override void Dispose() => socket.Dispose();
+
+    private async Task ReadSuccessAsync(string expected, CancellationToken cancellationToken)
+    {
+        using var message = JsonDocument.Parse(await ReceiveMessageAsync(cancellationToken));
+        if (message.RootElement.ValueKind != JsonValueKind.Array)
+            throw new WebSocketException("Expected an Alpaca event array during setup.");
+        bool confirmed = false;
+        foreach (var item in message.RootElement.EnumerateArray())
+        {
+            if (!item.TryGetProperty("T", out var type)) continue;
+            if (type.GetString() == "error") throw new WebSocketException($"Alpaca rejected {expected} setup.");
+            if (type.GetString() == "success" && item.TryGetProperty("msg", out var status) && status.GetString() == expected)
+                confirmed = true;
+        }
+        if (!confirmed) throw new WebSocketException($"Alpaca did not confirm {expected} setup.");
+    }
 
     /// <summary>
     /// Encodes a message as UTF-8 and sends it as a single WebSocket text message.

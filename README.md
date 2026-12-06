@@ -1,10 +1,10 @@
 # Trading Bot v2
 
-A C# market-data project with two intended uses: record one-minute stock price bars in Supabase and serve those bars to your personal websites through an HTTP API. Historical backfilling is deferred to a separate script.
+A C# market-data project with two intended uses: record one-minute stock price bars in Supabase and serve those bars to your personal websites through an HTTP API. The completed 2026 import is archived in a separate recovery tool.
 
 ## What works today
 
-**This repository currently contains a console application, not a running HTTP API.** There is no API base URL, listening port, REST endpoint, Swagger page, database schema, or Supabase integration yet. The HTTP examples later in this document describe a proposed contract; they will not work against the current executable.
+**This repository currently contains a console application, not a running HTTP API.** There is no API base URL, listening port, REST endpoint, or Swagger page yet. Historical Supabase writes are isolated in the archived recovery tool. The HTTP examples later in this document describe a proposed contract; they will not work against the current executable.
 
 | Capability | Current status |
 | --- | --- |
@@ -13,9 +13,9 @@ A C# market-data project with two intended uses: record one-minute stock price b
 | Subscribe to `FAKEPACA` trades and print a sample | Implemented |
 | Assemble fragmented WebSocket text messages | Implemented |
 | Collect live one-minute stock bars continuously | Not implemented |
-| Write or read bars in Supabase | Not implemented |
+| Import historical bars into Supabase and verify counts | Completed; archived recovery tool only |
 | Serve data to a website over HTTP | Not implemented |
-| Backfill historical bars | Deferred |
+| Backfill 2026 one-minute bars once | Completed; separated from the app |
 
 ## Quick start
 
@@ -41,18 +41,32 @@ dotnet run --project .\trading-bot-v2\trading-bot-v2.csproj
 
 Replace the placeholders locally. The current `CredentialsManager` reads only .NET user secrets; environment variables and `appsettings.json` are not wired up. User secrets keep credentials outside the repository but are local development storage, not an encrypted production secret store.
 
-The program connects to `wss://stream.data.alpaca.markets/v2/test`, sends authentication, reads two messages, subscribes to `FAKEPACA` trades, reads two more messages, then exits and disposes the connection. It does not run a continuous collector.
+The program connects to `wss://stream.data.alpaca.markets/v2/test`, validates the connection and authentication responses, subscribes to `FAKEPACA` trades, and exits after receiving the first matching trade. Setup times out after 15 seconds; the complete test is limited to 30 seconds. It does not run a continuous collector.
 
 On a successful session, output resembles:
 
 ```text
-Alpaca: [{"T":"success","msg":"connected"}]
-Alpaca: [{"T":"success","msg":"authenticated"}]
+Alpaca: connected and authenticated.
 Subscription: [...subscription acknowledgement...]
 First trade: [...trade data...]
 ```
 
-These are console labels followed by raw upstream JSON, not responses from your own HTTP API. The sample labels messages by position; it does not verify that authentication or subscription succeeded. Inspect the returned `T`, `msg`, and `code` fields when diagnosing a failure. Stop a waiting connection with Ctrl+C.
+These are console labels followed by raw upstream JSON, not responses from your own HTTP API. The program checks event types, rejects upstream errors, and only labels confirmed authentication as successful. Stop a waiting connection with Ctrl+C.
+
+## Archived 2026 backfill
+
+The 2026 SIP import is complete: 4,365,585 one-minute bars across all 25 stocks. `FAKEPACA` was excluded. The backfill is now a separate, disabled-by-default recovery tool under [tools/Backfill2026](tools/Backfill2026/README.md).
+
+The main application has no backfill code or dependency on the tool. Passing the old `--backfill-2026` argument is rejected before credentials are read or any connection opens. Building the solution never executes imports. The standalone tool refuses to create new jobs, and existing completion markers prevent already completed symbols from being imported again.
+
+See the tool's README only if recovery of an interrupted existing import is required. Keep the existing Supabase data and completion records intact; do not reapply the original schema migration.
+
+Offline checks (fake HTTP only):
+
+```powershell
+dotnet build trading-bot-v2.sln -warnaserror
+dotnet run --project tests/BackfillChecks/BackfillChecks.csproj
+```
 
 ## Ticker catalog
 
@@ -79,7 +93,7 @@ The connection classes are in the global namespace. These methods can be used fr
 | Member | Behavior |
 | --- | --- |
 | `new AlpacaConnectionManager()` | Creates a manager with its own WebSocket; the endpoint is currently fixed to the test stream |
-| `ConnectAsync(CancellationToken = default)` | Opens the connection and sends credentials; returns without reading the authentication response |
+| `ConnectAsync(CancellationToken = default)` | Opens the connection and validates server authentication before returning |
 | `SubscribeToTradesAsync(string tickerSymbol, CancellationToken = default)` | Sends a trade subscription for one symbol; returns without reading the acknowledgement |
 | `ReceiveMessageAsync(CancellationToken = default)` | Receives one complete text message and returns its raw UTF-8 text |
 | `Dispose()` | Releases the socket; does not perform a graceful closing handshake |
@@ -95,22 +109,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 using var connection = new AlpacaConnectionManager();
 await connection.ConnectAsync(timeout.Token);
 
-bool authenticated = false;
-while (!authenticated)
-{
-    using var message = JsonDocument.Parse(
-        await connection.ReceiveMessageAsync(timeout.Token));
-
-    foreach (var item in message.RootElement.EnumerateArray())
-    {
-        string? type = item.GetProperty("T").GetString();
-        if (type == "error")
-            throw new InvalidOperationException("Alpaca rejected the request.");
-
-        if (type == "success" && item.GetProperty("msg").GetString() == "authenticated")
-            authenticated = true;
-    }
-}
+// ConnectAsync has already consumed and validated the setup responses.
 
 await connection.SubscribeToTradesAsync(TickerCatalog.TestSymbol, timeout.Token);
 Console.WriteLine(await connection.ReceiveMessageAsync(timeout.Token));
@@ -119,7 +118,7 @@ Console.WriteLine(await connection.ReceiveMessageAsync(timeout.Token));
 
 Use this as an alternative entry-point example, rather than appending it after the existing sample. Messages contain JSON arrays; a single message may contain multiple events. A receiving application must distinguish subscription acknowledgements, errors, and data. Do not start overlapping receive operations on the same manager.
 
-Missing credentials cause initialization to fail, potentially wrapped in a `TypeInitializationException`. A remote close, non-text message, or socket failure can raise `WebSocketException`. Cancellation can raise `OperationCanceledException`. The current program has no reconnection or retry policy.
+Missing or blank credentials raise an InvalidOperationException when first accessed. A remote close, non-text message, or socket failure can raise `WebSocketException`. Cancellation can raise `OperationCanceledException`. The current program has no reconnection or retry policy.
 
 ## Intended end-to-end data flow
 
@@ -137,7 +136,7 @@ The collector will subscribe to minute bars, retain OHLC prices, volume, trade c
 
 Your websites will not need Alpaca or privileged Supabase credentials. You do not plan to issue API keys to consumers. Hosting access restrictions still need to be chosen when the HTTP server is built: a publicly reachable URL can be requested by others even if only your projects use it. CORS controls browser access and is not authentication.
 
-No Supabase URL, key configuration names, table, or migrations currently exist in the application. Configuring an existing Supabase project alone will not enable persistence.
+The archived recovery tool documents the existing Supabase settings and schema. A live collector and website-facing read API remain to be implemented.
 
 ## Proposed HTTP API — not implemented
 
@@ -257,13 +256,13 @@ These are future HTTP statuses, distinct from numeric error codes inside Alpaca 
 | Symptom | What to check |
 | --- | --- |
 | `--list-tickers` works but normal startup fails | Configure both Alpaca user secrets for this exact project |
-| An Alpaca error appears under a success-looking console label | Inspect the raw JSON; labels do not validate message type |
+| Alpaca setup or subscription is rejected | Check credentials and the reported setup stage; upstream errors stop the sample |
 | Authentication fails | Check the key ID and secret pair and the upstream error message |
 | Connection limit error | Stop another process using the same Alpaca stream |
 | Real tickers produce no data | The endpoint is fixed to the test stream; live subscriptions are not implemented |
 | The executable stops after one trade | This is the current sample's expected behavior |
 | `curl` reports connection refused | No HTTP server exists in this version |
-| Supabase remains empty | Persistence is not implemented |
+| Old backfill argument is rejected | Expected: backfill is isolated from this application; the completed database is preserved |
 
 ## Source map
 
@@ -274,5 +273,6 @@ These are future HTTP statuses, distinct from numeric error codes inside Alpaca 
 | [AlpacaConnectionManager.cs](trading-bot-v2/AlpacaConnectionManager.cs) | Test-stream connection, authentication send, subscription send, and message reception |
 | [ConnectionManager.cs](trading-bot-v2/ConnectionManager.cs) | Abstract connection contract |
 | [CredentialsManager.cs](trading-bot-v2/CredentialsManager.cs) | Local user-secret loading |
+| [BackfillCommand.cs](tools/Backfill2026/BackfillCommand.cs) | One-time historical import, retries, verification, and completion checkpoints |
 
 XML IntelliSense documentation is generated beside the compiled assembly by `GenerateDocumentationFile`. The README and existing source documentation describe the current interface; the proposed HTTP section should be updated alongside the server implementation.
