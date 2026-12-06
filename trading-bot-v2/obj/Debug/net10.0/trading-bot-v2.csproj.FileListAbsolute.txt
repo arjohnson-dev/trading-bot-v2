@@ -30,3 +30,16 @@ C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\trading-bot-v2.csproj.A
 C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\trading-.F8DB88F8.Up2Date
 C:\Repos\trading-bot-v2\trading-bot-v2\bin\Debug\net10.0\trading-bot-v2.xml
 C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\trading-bot-v2.xml
+C:\Repos\trading-bot-v2\trading-bot-v2\bin\Debug\net10.0\appsettings.json
+C:\Repos\trading-bot-v2\trading-bot-v2\bin\Debug\net10.0\trading-bot-v2.staticwebassets.endpoints.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\rpswa.dswa.cache.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\trading-bot-v2.MvcApplicationPartsAssemblyInfo.cache
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\rjimswa.dswa.cache.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\rjsmrazor.dswa.cache.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\rjsmcshtml.dswa.cache.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\scopedcss\bundle\trading-bot-v2.styles.css
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\staticwebassets.build.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\staticwebassets.build.json.cache
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\staticwebassets.development.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\staticwebassets.build.endpoints.json
+C:\Repos\trading-bot-v2\trading-bot-v2\obj\Debug\net10.0\swae.build.ex.cache

@@ -4,7 +4,7 @@ using System.Text.Json;
 // Require deliberate recovery; default invocation never reads secrets or accesses the network.
 if (args.Length != 1 || args[0] != "--resume-existing-2026")
 {
-    Console.WriteLine("The 2026 backfill is archived and disabled by default.");
+    Console.WriteLine("The five-minute 2026 backfill is disabled by default.");
     Console.WriteLine("To recover an interrupted existing job, explicitly pass --resume-existing-2026.");
     Environment.ExitCode = args.Length == 0 ? 0 : 2;
     return;

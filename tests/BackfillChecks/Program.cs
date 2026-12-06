@@ -40,7 +40,7 @@ sealed class FakeServer : HttpMessageHandler
     public HashSet<string> Completed = [];
     public HashSet<string> Rows = [];
     private readonly string job = JsonSerializer.Serialize(new[] { new {
-        end_time = "2026-12-05T23:49:00Z", symbols = TickerCatalog.Stocks
+        end_time = "2026-12-05T23:45:00Z", symbols = TickerCatalog.Stocks
     } });
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
@@ -53,6 +53,7 @@ sealed class FakeServer : HttpMessageHandler
         {
             AlpacaRequests++;
             string symbol = query["symbols"];
+            if (query["timeframe"] != "5Min") throw new Exception("Backfill requested one-minute bars");
             if (symbol == "FAKEPACA") throw new Exception("Synthetic symbol requested");
             bool second = query.ContainsKey("page_token");
             if (second && Interrupt) return new HttpResponseMessage(HttpStatusCode.BadRequest);
@@ -61,7 +62,7 @@ sealed class FakeServer : HttpMessageHandler
                 bars = new Dictionary<string, object>
                 {
                     [symbol] = new[] {
-                new { t = second ? "2026-01-02T14:31:00Z" : "2026-01-02T14:30:00Z", o = 10.123456789m, h = 11m, l = 9m, c = 10m, v = 20L, n = 2L, vw = 10m }
+                new { t = second ? "2026-01-02T14:35:00Z" : "2026-01-02T14:30:00Z", o = 10.123456789m, h = 11m, l = 9m, c = 10m, v = 20L, n = 2L, vw = 10m }
             }
                 },
                 next_page_token = second ? null : "page2"

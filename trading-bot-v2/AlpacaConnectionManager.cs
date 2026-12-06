@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 
 /// <summary>
-/// Exchanges market-data messages with Alpaca's test stream over a WebSocket.
+/// Exchanges market-data messages with an Alpaca test or production feed over a WebSocket.
 /// </summary>
 /// <remarks>
 /// Connect before subscribing or receiving messages. Connection and authentication responses
@@ -11,15 +11,33 @@ using System.Text.Json;
 /// </remarks>
 public sealed class AlpacaConnectionManager : ConnectionManager
 {
-    // The test stream provides sample market data for the demonstration in Program.cs.
-    private const string StreamUri = "wss://stream.data.alpaca.markets/v2/test";
+    // Each instance owns one socket and one authenticated feed session.
+    private readonly Uri streamUri;
+    private readonly string keyId;
+    private readonly string secret;
     private const string AuthenticationAction = "auth";
     private const string SubscribeAction = "subscribe";
     private readonly ClientWebSocket socket = new();
     private bool authenticated;
 
+    /// <summary>Creates a FAKEPACA test-stream connection using locally configured credentials.</summary>
+    public AlpacaConnectionManager() : this("test", CredentialsManager.Instance.KeyId, CredentialsManager.Instance.Secret) { }
+
+    /// <summary>Creates an isolated connection to a selected feed.</summary>
+    /// <param name="feed">iex, sip, or test.</param>
+    /// <param name="keyId">Server-side Alpaca key ID.</param>
+    /// <param name="secret">Server-side Alpaca secret.</param>
+    public AlpacaConnectionManager(string feed, string keyId, string secret)
+    {
+        if (feed is not ("iex" or "sip" or "test")) throw new ArgumentException("Invalid Alpaca feed.", nameof(feed));
+        if (string.IsNullOrWhiteSpace(keyId) || string.IsNullOrWhiteSpace(secret)) throw new InvalidOperationException("Alpaca credentials are missing.");
+        streamUri = new Uri($"wss://stream.data.alpaca.markets/v2/{feed}");
+        this.keyId = keyId;
+        this.secret = secret;
+    }
+
     /// <summary>
-    /// Opens the test-stream connection and sends the configured Alpaca credentials.
+    /// Opens the selected stream connection and sends the configured Alpaca credentials.
     /// </summary>
     /// <param name="cancellationToken">A token that can cancel connecting or sending credentials.</param>
     /// <returns>A task that completes after the server confirms authentication.</returns>
@@ -30,17 +48,16 @@ public sealed class AlpacaConnectionManager : ConnectionManager
     /// <exception cref="OperationCanceledException">The operation is canceled.</exception>
     public override async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
-        var credentials = CredentialsManager.Instance;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        await socket.ConnectAsync(new Uri(StreamUri), timeout.Token);
+        await socket.ConnectAsync(streamUri, timeout.Token);
         await ReadSuccessAsync("connected", timeout.Token);
 
         string authenticationMessage = JsonSerializer.Serialize(new
         {
             action = AuthenticationAction,
-            key = credentials.KeyId,
-            secret = credentials.Secret
+            key = keyId,
+            secret
         });
 
         await SendMessageAsync(authenticationMessage, timeout.Token);
@@ -126,6 +143,35 @@ public sealed class AlpacaConnectionManager : ConnectionManager
     /// </summary>
     /// <remarks>This does not perform a graceful WebSocket closing handshake.</remarks>
     public override void Dispose() => socket.Dispose();
+
+    /// <summary>Subscribes to catalog trade prices and, on production feeds, minute bars and corrections.</summary>
+    /// <param name="symbols">The symbols to subscribe to.</param>
+    /// <param name="includeBars">Whether to include bars and late corrections.</param>
+    /// <param name="cancellationToken">Operation cancellation.</param>
+    /// <returns>A task that completes after the subscription request is sent.</returns>
+    public async Task SubscribeAsync(IReadOnlyCollection<string> symbols, bool includeBars, CancellationToken cancellationToken)
+    {
+        if (!authenticated) throw new InvalidOperationException("Connect before subscribing.");
+        if (symbols.Count == 0 || symbols.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("At least one valid symbol is required.", nameof(symbols));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        string message = includeBars
+            ? JsonSerializer.Serialize(new { action = SubscribeAction, trades = symbols, bars = symbols, updatedBars = symbols })
+            : JsonSerializer.Serialize(new { action = SubscribeAction, trades = symbols });
+        await SendMessageAsync(message, timeout.Token);
+        using var reply = JsonDocument.Parse(await ReceiveMessageAsync(timeout.Token));
+        if (reply.RootElement.ValueKind != JsonValueKind.Array || reply.RootElement.GetArrayLength() == 0)
+            throw new WebSocketException("Alpaca returned an invalid subscription response.");
+        foreach (var item in reply.RootElement.EnumerateArray())
+        {
+            if (item.GetProperty("T").GetString() != "subscription") throw new WebSocketException("Alpaca did not confirm the subscription.");
+            foreach (string channel in includeBars ? new[] { "trades", "bars", "updatedBars" } : new[] { "trades" })
+            {
+                var subscribed = item.GetProperty(channel).EnumerateArray().Select(value => value.GetString()).ToHashSet();
+                if (symbols.Any(symbol => !subscribed.Contains(symbol))) throw new WebSocketException("Alpaca did not subscribe every requested stock and channel.");
+            }
+        }
+    }
 
     private async Task ReadSuccessAsync(string expected, CancellationToken cancellationToken)
     {

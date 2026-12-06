@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("trading-bot-v2")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+7760c77e0dbb5543d129a0ced44e38b2149bba0b")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+6de8ad68f8f5210d1fcc96dc30c5754dab84672e")]
 [assembly: System.Reflection.AssemblyProductAttribute("trading-bot-v2")]
 [assembly: System.Reflection.AssemblyTitleAttribute("trading-bot-v2")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

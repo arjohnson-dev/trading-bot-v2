@@ -6,16 +6,25 @@
     <members>
         <member name="T:AlpacaConnectionManager">
             <summary>
-            Exchanges market-data messages with Alpaca's test stream over a WebSocket.
+            Exchanges market-data messages with an Alpaca test or production feed over a WebSocket.
             </summary>
             <remarks>
             Connect before subscribing or receiving messages. Connection and authentication responses
             are validated during setup; subscription responses are returned alongside trade data.
             </remarks>
         </member>
+        <member name="M:AlpacaConnectionManager.#ctor">
+            <summary>Creates a FAKEPACA test-stream connection using locally configured credentials.</summary>
+        </member>
+        <member name="M:AlpacaConnectionManager.#ctor(System.String,System.String,System.String)">
+            <summary>Creates an isolated connection to a selected feed.</summary>
+            <param name="feed">iex, sip, or test.</param>
+            <param name="keyId">Server-side Alpaca key ID.</param>
+            <param name="secret">Server-side Alpaca secret.</param>
+        </member>
         <member name="M:AlpacaConnectionManager.ConnectAsync(System.Threading.CancellationToken)">
             <summary>
-            Opens the test-stream connection and sends the configured Alpaca credentials.
+            Opens the selected stream connection and sends the configured Alpaca credentials.
             </summary>
             <param name="cancellationToken">A token that can cancel connecting or sending credentials.</param>
             <returns>A task that completes after the server confirms authentication.</returns>
@@ -63,6 +72,13 @@
             </summary>
             <remarks>This does not perform a graceful WebSocket closing handshake.</remarks>
         </member>
+        <member name="M:AlpacaConnectionManager.SubscribeAsync(System.Collections.Generic.IReadOnlyCollection{System.String},System.Boolean,System.Threading.CancellationToken)">
+            <summary>Subscribes to catalog trade prices and, on production feeds, minute bars and corrections.</summary>
+            <param name="symbols">The symbols to subscribe to.</param>
+            <param name="includeBars">Whether to include bars and late corrections.</param>
+            <param name="cancellationToken">Operation cancellation.</param>
+            <returns>A task that completes after the subscription request is sent.</returns>
+        </member>
         <member name="M:AlpacaConnectionManager.SendMessageAsync(System.String,System.Threading.CancellationToken)">
             <summary>
             Encodes a message as UTF-8 and sends it as a single WebSocket text message.
@@ -70,6 +86,102 @@
             <param name="message">The serialized JSON message to send.</param>
             <param name="cancellationToken">A token that can cancel the send operation.</param>
             <returns>A task that completes when the message has been sent.</returns>
+        </member>
+        <member name="T:ApiApplication">
+            <summary>Builds the personal-project HTTP API and its independently hosted live services.</summary>
+        </member>
+        <member name="M:ApiApplication.Build(System.String[],System.Action{Microsoft.AspNetCore.Builder.WebApplicationBuilder})">
+            <summary>Creates an HTTP host with configuration, routes, CORS, storage, and live services.</summary>
+            <param name="args">ASP.NET Core command-line settings.</param>
+            <param name="configure">Optional host customization for isolated integration checks.</param>
+            <returns>The configured application, not yet listening.</returns>
+        </member>
+        <member name="T:FiveMinuteBar">
+            <summary>A completed five-minute price bar, matching the existing Supabase schema.</summary>
+            <param name="Feed">Market-data feed.</param>
+            <param name="Symbol">Stock symbol.</param>
+            <param name="Timestamp">UTC start of the five-minute interval.</param>
+            <param name="Open">Opening price.</param>
+            <param name="High">Highest price.</param>
+            <param name="Low">Lowest price.</param>
+            <param name="Close">Closing price.</param>
+            <param name="Volume">Shares traded.</param>
+            <param name="TradeCount">Number of trades.</param>
+            <param name="Vwap">Volume-weighted average price, when available.</param>
+        </member>
+        <member name="M:FiveMinuteBar.#ctor(System.String,System.String,System.DateTimeOffset,System.Decimal,System.Decimal,System.Decimal,System.Decimal,System.Int64,System.Int64,System.Nullable{System.Decimal})">
+            <summary>A completed five-minute price bar, matching the existing Supabase schema.</summary>
+            <param name="Feed">Market-data feed.</param>
+            <param name="Symbol">Stock symbol.</param>
+            <param name="Timestamp">UTC start of the five-minute interval.</param>
+            <param name="Open">Opening price.</param>
+            <param name="High">Highest price.</param>
+            <param name="Low">Lowest price.</param>
+            <param name="Close">Closing price.</param>
+            <param name="Volume">Shares traded.</param>
+            <param name="TradeCount">Number of trades.</param>
+            <param name="Vwap">Volume-weighted average price, when available.</param>
+        </member>
+        <member name="P:FiveMinuteBar.Feed">
+            <summary>Market-data feed.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Symbol">
+            <summary>Stock symbol.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Timestamp">
+            <summary>UTC start of the five-minute interval.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Open">
+            <summary>Opening price.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.High">
+            <summary>Highest price.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Low">
+            <summary>Lowest price.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Close">
+            <summary>Closing price.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Volume">
+            <summary>Shares traded.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.TradeCount">
+            <summary>Number of trades.</summary>
+        </member>
+        <member name="P:FiveMinuteBar.Vwap">
+            <summary>Volume-weighted average price, when available.</summary>
+        </member>
+        <member name="T:IBarRepository">
+            <summary>Reads and stores five-minute bars without accessing archived backfill operations.</summary>
+        </member>
+        <member name="M:IBarRepository.ReadAsync(System.String,System.String,System.Nullable{System.DateTimeOffset},System.Nullable{System.DateTimeOffset},System.Int32,System.Threading.CancellationToken)">
+            <summary>Reads newest-first bars in an inclusive/exclusive UTC interval.</summary>
+            <param name="symbol">Validated stock symbol.</param>
+            <param name="feed">Validated feed.</param>
+            <param name="from">Inclusive lower bound, when supplied.</param>
+            <param name="to">Exclusive upper bound, when supplied.</param>
+            <param name="limit">Maximum rows, from 1 to 1000.</param>
+            <param name="cancellationToken">Request cancellation.</param>
+            <returns>The stored bars, newest first.</returns>
+        </member>
+        <member name="M:IBarRepository.SaveAsync(System.Collections.Generic.IReadOnlyCollection{FiveMinuteBar},System.Threading.CancellationToken)">
+            <summary>Upserts live five-minute bars and late corrections by feed, symbol, and timestamp.</summary>
+            <param name="bars">Bars to store.</param>
+            <param name="cancellationToken">Operation cancellation.</param>
+            <returns>A task that completes after persistence.</returns>
+        </member>
+        <member name="T:SupabaseBarRepository">
+            <summary>Accesses the existing five_minute_bars table through Supabase's server-side Data API.</summary>
+        </member>
+        <member name="M:SupabaseBarRepository.#ctor(System.Net.Http.HttpClient,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>Accesses the existing five_minute_bars table through Supabase's server-side Data API.</summary>
+        </member>
+        <member name="M:SupabaseBarRepository.ReadAsync(System.String,System.String,System.Nullable{System.DateTimeOffset},System.Nullable{System.DateTimeOffset},System.Int32,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:SupabaseBarRepository.SaveAsync(System.Collections.Generic.IReadOnlyCollection{FiveMinuteBar},System.Threading.CancellationToken)">
+            <inheritdoc />
         </member>
         <member name="T:ConnectionManager">
             <summary>
@@ -132,6 +244,133 @@
             <exception cref="T:System.InvalidOperationException">
             The <c>Alpaca:Key</c> or <c>Alpaca:Secret</c> user secret is missing.
             </exception>
+        </member>
+        <member name="T:LiveOptions">
+            <summary>Configures live Alpaca ingestion and outbound webhook delivery.</summary>
+        </member>
+        <member name="P:LiveOptions.Enabled">
+            <summary>Gets or sets whether to connect to the upstream stream.</summary>
+        </member>
+        <member name="P:LiveOptions.Feed">
+            <summary>Gets or sets iex, sip, or test. Test uses FAKEPACA only.</summary>
+        </member>
+        <member name="P:LiveOptions.Targets">
+            <summary>Gets or sets server-configured webhook receivers.</summary>
+        </member>
+        <member name="T:WebhookTarget">
+            <summary>A trusted server-configured webhook destination; no public registration endpoint exists.</summary>
+        </member>
+        <member name="P:WebhookTarget.Name">
+            <summary>Gets or sets a nonsecret name used in delivery logs.</summary>
+        </member>
+        <member name="P:WebhookTarget.Url">
+            <summary>Gets or sets an HTTPS destination, or HTTP loopback for development.</summary>
+        </member>
+        <member name="P:WebhookTarget.Secret">
+            <summary>Gets or sets the receiver's HMAC signing secret of at least 32 characters.</summary>
+        </member>
+        <member name="P:WebhookTarget.Symbols">
+            <summary>Gets or sets a symbol filter; empty means every active symbol.</summary>
+        </member>
+        <member name="T:LivePrice">
+            <summary>A latest traded price, rather than a completed minute bar.</summary>
+            <param name="Feed">Upstream feed.</param>
+            <param name="Symbol">Stock or test symbol.</param>
+            <param name="Price">Latest trade price.</param>
+            <param name="Size">Share size of this trade, not cumulative volume.</param>
+            <param name="Timestamp">Upstream trade time.</param>
+        </member>
+        <member name="M:LivePrice.#ctor(System.String,System.String,System.Decimal,System.Int64,System.DateTimeOffset)">
+            <summary>A latest traded price, rather than a completed minute bar.</summary>
+            <param name="Feed">Upstream feed.</param>
+            <param name="Symbol">Stock or test symbol.</param>
+            <param name="Price">Latest trade price.</param>
+            <param name="Size">Share size of this trade, not cumulative volume.</param>
+            <param name="Timestamp">Upstream trade time.</param>
+        </member>
+        <member name="P:LivePrice.Feed">
+            <summary>Upstream feed.</summary>
+        </member>
+        <member name="P:LivePrice.Symbol">
+            <summary>Stock or test symbol.</summary>
+        </member>
+        <member name="P:LivePrice.Price">
+            <summary>Latest trade price.</summary>
+        </member>
+        <member name="P:LivePrice.Size">
+            <summary>Share size of this trade, not cumulative volume.</summary>
+        </member>
+        <member name="P:LivePrice.Timestamp">
+            <summary>Upstream trade time.</summary>
+        </member>
+        <member name="T:LiveState">
+            <summary>Maintains bounded latest-price snapshots for HTTP reads and once-per-second batches.</summary>
+        </member>
+        <member name="P:LiveState.Connected">
+            <summary>Gets or sets whether the upstream stream is authenticated and subscribed.</summary>
+        </member>
+        <member name="M:LiveState.Get(System.String)">
+            <summary>Gets the latest price for one symbol, or null before a trade arrives.</summary>
+            <param name="symbol">The symbol to read.</param>
+            <returns>The last received price.</returns>
+        </member>
+        <member name="M:LiveState.Accept(System.String,System.String)">
+            <summary>Accepts upstream events, caching trades and buffering source minute bars for five-minute aggregation.</summary>
+            <param name="message">An Alpaca JSON event array.</param>
+            <param name="feed">The configured upstream feed.</param>
+        </member>
+        <member name="M:LiveState.ResetBarAggregation(System.DateTimeOffset)">
+            <summary>Resets aggregation after connection setup, excluding partially observed five-minute intervals.</summary>
+            <param name="connectedAt">Time at which stream subscriptions became active.</param>
+        </member>
+        <member name="M:LiveState.FlushBars(System.DateTimeOffset)">
+            <summary>Takes completed, changed five-minute bars while retaining a bounded late-correction window.</summary>
+            <param name="completeThrough">Completion watermark; the live worker uses UTC now minus one minute.</param>
+            <returns>Aggregated OHLCV bars, never raw one-minute samples.</returns>
+        </member>
+        <member name="M:LiveState.Drain">
+            <summary>Atomically takes changed prices; multiple trades per symbol coalesce into the newest one.</summary>
+            <returns>At most one update for each subscribed symbol.</returns>
+        </member>
+        <member name="T:MarketDataService">
+            <summary>Maintains one live feed connection; it never calls historical or backfill endpoints.</summary>
+        </member>
+        <member name="M:MarketDataService.#ctor(Microsoft.Extensions.Options.IOptions{LiveOptions},Microsoft.Extensions.Configuration.IConfiguration,LiveState,IBarRepository,Microsoft.Extensions.Logging.ILogger{MarketDataService})">
+            <summary>Maintains one live feed connection; it never calls historical or backfill endpoints.</summary>
+        </member>
+        <member name="M:MarketDataService.ExecuteAsync(System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:WebhookSignature">
+            <summary>Signs webhook payloads over their exact UTF-8 bytes.</summary>
+        </member>
+        <member name="M:WebhookSignature.Compute(System.String,System.String,System.String)">
+            <summary>Computes lowercase hexadecimal HMAC-SHA256 over timestamp, a dot, and raw JSON bytes.</summary>
+            <param name="secret">Receiver-specific signing secret.</param>
+            <param name="timestamp">Unix timestamp in seconds as sent in the delivery header.</param>
+            <param name="body">Exact JSON string.</param>
+            <returns>The hexadecimal signature without its sha256= prefix.</returns>
+        </member>
+        <member name="T:WebhookService">
+            <summary>Delivers coalesced latest prices to configured receivers, independently of stream ingestion.</summary>
+        </member>
+        <member name="M:WebhookService.#ctor(Microsoft.Extensions.Options.IOptions{LiveOptions},LiveState,System.Net.Http.IHttpClientFactory,Microsoft.Extensions.Logging.ILogger{WebhookService})">
+            <summary>Delivers coalesced latest prices to configured receivers, independently of stream ingestion.</summary>
+        </member>
+        <member name="M:WebhookService.ExecuteAsync(System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:WebhookService.DeliverAsync(WebhookTarget,LivePrice[],System.Threading.CancellationToken)">
+            <summary>Delivers one batch with a stable event ID and bounded retries.</summary>
+            <param name="target">Trusted destination and signing settings.</param>
+            <param name="prices">Changed prices.</param>
+            <param name="token">Shutdown cancellation.</param>
+            <returns>A task that completes after success or exhausted attempts.</returns>
+        </member>
+        <member name="T:Program">
+            <summary>
+            Auto-generated public partial Program class for top-level statement apps.
+            </summary>
         </member>
         <member name="T:TickerCatalog">
             <summary>Provides the application's stock watchlist and connection-test symbol.</summary>

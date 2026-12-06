@@ -28,15 +28,15 @@ public static class BackfillCommand
         alpaca.DefaultRequestHeaders.Add("APCA-API-KEY-ID", Required("Alpaca:Key"));
         alpaca.DefaultRequestHeaders.Add("APCA-API-SECRET-KEY", Required("Alpaca:Secret"));
 
-        string id = "minute-bars-2026-" + feed;
+        string id = "five-minute-bars-2026-" + feed;
         DateTimeOffset start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         // Recovery only: never create another job or expand the completed import's window.
         using var job = await ReadAsync(database, $"backfill_jobs?id=eq.{id}&select=end_time,symbols", cancellationToken);
         if (job.RootElement.GetArrayLength() != 1) throw new InvalidOperationException("No existing 2026 backfill job found. Creating a new import is disabled.");
         var state = job.RootElement[0];
         DateTimeOffset cutoff = state.GetProperty("end_time").GetDateTimeOffset();
-        if (cutoff <= start || cutoff > start.AddYears(1))
-            throw new InvalidOperationException("Stored backfill window is outside 2026.");
+        if (cutoff <= start || cutoff > start.AddYears(1) || cutoff.UtcTicks % (5 * TimeSpan.TicksPerMinute) != 0)
+            throw new InvalidOperationException("Stored backfill window must be within 2026 and aligned to five minutes.");
         string[] symbols = state.GetProperty("symbols").Deserialize<string[]>()!;
         if (symbols.Length == 0 || symbols.Distinct(StringComparer.Ordinal).Count() != symbols.Length
             || symbols.Any(symbol => symbol == TickerCatalog.TestSymbol || !TickerCatalog.Stocks.Contains(symbol)))
@@ -57,7 +57,7 @@ public static class BackfillCommand
             do
             {
                 // Alpaca's end is inclusive; subtract one tick to implement our exclusive cutoff.
-                string path = $"v2/stocks/bars?symbols={symbol}&timeframe=1Min&feed={feed}&adjustment=raw&sort=asc&limit=10000"
+                string path = $"v2/stocks/bars?symbols={symbol}&timeframe=5Min&feed={feed}&adjustment=raw&sort=asc&limit=10000"
                     + $"&start={Uri.EscapeDataString(start.ToString("O"))}&end={Uri.EscapeDataString(cutoff.AddTicks(-1).ToString("O"))}"
                     + (page is null ? "" : "&page_token=" + Uri.EscapeDataString(page));
                 await Task.Delay(350, cancellationToken);
@@ -69,8 +69,8 @@ public static class BackfillCommand
                     foreach (var bar in values.EnumerateArray())
                     {
                         DateTimeOffset timestamp = bar.GetProperty("t").GetDateTimeOffset().ToUniversalTime();
-                        if (timestamp < start || timestamp >= cutoff || timestamp.Ticks % TimeSpan.TicksPerMinute != 0)
-                            throw new InvalidOperationException("Alpaca returned a bar outside the requested minute range.");
+                        if (timestamp < start || timestamp >= cutoff || timestamp.Ticks % (5 * TimeSpan.TicksPerMinute) != 0)
+                            throw new InvalidOperationException("Alpaca returned a bar outside the requested five-minute range.");
                         rows.Add(new Dictionary<string, object?>
                         {
                             ["feed"] = feed,
@@ -92,7 +92,7 @@ public static class BackfillCommand
                     MaxDegreeOfParallelism = 4,
                     CancellationToken = cancellationToken
                 }, async (batch, token) =>
-                    await WriteAsync(database, "minute_bars?on_conflict=feed,symbol,timestamp", batch,
+                    await WriteAsync(database, "five_minute_bars?on_conflict=feed,symbol,timestamp", batch,
                         "resolution=merge-duplicates,return=minimal", token));
                 total += rows.Count;
                 Console.WriteLine($"{symbol}: {total:N0} bars saved so far.");
@@ -102,7 +102,7 @@ public static class BackfillCommand
             } while (page is not null);
 
             // Check the actual stored row count before recording durable completion.
-            string filter = $"minute_bars?feed=eq.{feed}&symbol=eq.{symbol}&timestamp=gte.{Uri.EscapeDataString(start.ToString("O"))}"
+            string filter = $"five_minute_bars?feed=eq.{feed}&symbol=eq.{symbol}&timestamp=gte.{Uri.EscapeDataString(start.ToString("O"))}"
                 + $"&timestamp=lt.{Uri.EscapeDataString(cutoff.ToString("O"))}&select=symbol";
             using var countResponse = await SendAsync(database, () =>
             {
