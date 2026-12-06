@@ -1,0 +1,14 @@
+.git
+.vs
+.vscode
+**/bin
+**/obj
+**/.env
+**/.env.*
+**/secrets.json
+**/*.pfx
+**/*.p12
+tests
+tools
+examples
+supabase

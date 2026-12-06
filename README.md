@@ -42,6 +42,23 @@ dotnet run --project src/api/api.csproj -- --urls http://127.0.0.1:5001
 
 Keep the default loopback binding for local work. When deploying, configure your hosting, HTTPS, and access controls for your personal projects. This app does not issue consumer API keys or implement user login.
 
+## Deploy to Railway
+
+The root [Dockerfile](Dockerfile) builds only `src/api` with .NET 10 and runs it as a non-root user. It listens on `0.0.0.0` using Railway's `PORT` variable, falling back to port 8080. Railway terminates public HTTPS; the container serves HTTP internally. [.dockerignore](.dockerignore) excludes local build output and secret files.
+
+1. Commit and push these files to your GitHub repository, then create a Railway project from that repository. Keep the service root at the repository root (`/`) so Railway finds the Dockerfile. Leave custom build and start commands empty.
+2. In the service's **Variables**, add `Supabase__Url` and `Supabase__SecretKey` with the same values used by your local API. Local .NET user secrets are not uploaded. Leave `Live__Enabled=false` for the first deployment.
+3. In the service settings, set the healthcheck path to `/health`, keep one replica in one region, and disable Serverless/app sleeping for continuous live collection. Use the On Failure restart policy. `/health` confirms process liveness; it does not verify storage or the live feed.
+4. Deploy, then use **Settings → Networking → Generate Domain** to create a public HTTPS address. If asked for a target port, use Railway's `PORT` value, or 8080 when no `PORT` is set.
+5. Verify `/health`, `/api/v1/tickers`, and `/api/v1/tickers/NVDA/latest?feed=sip` on that address. A 503 on history means storage configuration/access needs attention; a 404 means no matching stored bar exists.
+6. Set `Api__AllowedOrigins__0` to your external website's exact origin if its browser calls this API. Use further numbered entries for additional origins, and apply/redeploy the variable changes. Point the website at your Railway HTTPS address.
+
+For live ingestion, add `Alpaca__Key`, `Alpaca__Secret`, `Live__Enabled=true`, and `Live__Feed=iex`, then redeploy. Stop your local live collector before enabling Railway to avoid competing Alpaca connections. Keep one live instance; rolling deployments can briefly overlap connections, and the service retries after interruptions. Check `/api/v1/webhooks/status` and the service logs after deployment. Webhook receivers use the same configuration as below, with environment names such as `Live__Targets__0__Url` and `Live__Targets__0__Secret`.
+
+No database volume, migration command, or backfill command is required for this deployment. Live aggregation/cache state is in memory and resets on restart; the service does not automatically recover gaps. The API has no consumer authentication, so configure access controls if its public endpoints should be private.
+
+See Railway's [Dockerfile deployment](https://docs.railway.com/builds/dockerfiles), [public HTTPS networking](https://docs.railway.com/networking/public-networking), and [healthcheck](https://docs.railway.com/deployments/healthchecks) documentation.
+
 ## Configuration and secrets
 
 [appsettings.json](src/api/appsettings.json) contains nonsecret defaults. For the HTTP host, .NET user secrets override those defaults; environment variables override user secrets; command-line configuration overrides both. Environment names use double underscores, such as `Live__Enabled`. The host loads settings from the compiled/published output directory, where the build copies `appsettings.json`.
