@@ -99,7 +99,7 @@ CORS allows configured origins to make GET requests; it is not authentication. N
 
 ## HTTP endpoints
 
-All successful responses are JSON. Routes use the prefix `/api/v1`; no Swagger UI is installed.
+Read responses and subscription creation responses are JSON; successful subscription deletion returns an empty HTTP 204. Routes use the prefix `/api/v1`; no Swagger UI is installed.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -109,6 +109,8 @@ All successful responses are JSON. Routes use the prefix `/api/v1`; no Swagger U
 | `GET /api/v1/tickers/{symbol}/latest` | Most recent stored completed five-minute bar |
 | `GET /api/v1/tickers/{symbol}/live` | Last trade received by the running live service |
 | `GET /api/v1/webhooks/status` | Live enabled/feed/connected state and configured receiver count |
+| `POST /api/v1/webhooks/subscriptions` | Register a verified public HTTPS receiver without an account or API key |
+| `DELETE /api/v1/webhooks/subscriptions/{id}` | Unsubscribe using the deletion token issued at registration |
 
 Symbols are trimmed and normalized to uppercase. Historical routes accept only the 25 production stocks. `FAKEPACA` is available through the catalog and live test feed, never production history.
 
@@ -223,9 +225,71 @@ For an always-available connection test, choose `Live:Feed=test` and enable live
 
 Webhooks are **server-to-server POST requests**. A browser does not receive a webhook directly: your other project's backend accepts the POST and can forward updates to its website through its own WebSocket/SSE connection or cache.
 
-Receivers are trusted server configuration, not public registrations. There is no unauthenticated POST endpoint for creating destinations. The API never returns receiver URLs or signing secrets.
+Receivers can register themselves through the public subscription endpoint, or remain in trusted server configuration. Public status never exposes receiver URLs or signing secrets. Registration is server-to-server; browser CORS remains GET-only.
 
-### Configure a receiver
+### Self-register a receiver (no login or API key)
+
+Deploy an HTTPS receiver first. Generate a random signing secret, store it in the receiver's backend, and use that same secret when registering. For example, generate 32 random bytes as hex with Node.js:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+The [reference receiver](examples/webhook-receiver.mjs) reads `TICKER_WEBHOOK_SECRET`. It defaults to loopback for local development; set `HOST=0.0.0.0` and your hosting provider's `PORT` when deploying it. Self-registration requires public HTTPS on port 443, so a local receiver needs its own HTTPS tunnel.
+
+From your external project's **backend**, send:
+
+```javascript
+const response = await fetch(
+  'https://trading-bot-v2-production-9674ff63.up.railway.app/api/v1/webhooks/subscriptions',
+  {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'my-project',
+      url: process.env.TICKER_WEBHOOK_URL,
+      secret: process.env.TICKER_WEBHOOK_SECRET,
+      symbols: ['NVDA', 'AAPL']
+    })
+  }
+);
+if (!response.ok) throw new Error(`Subscription failed: HTTP ${response.status}`);
+const { id, deletionToken } = await response.json();
+// Save id and deletionToken in this project's backend to unsubscribe later.
+```
+
+`symbols` is optional; omitting it or sending an empty array selects all active symbols. Filters are normalized to uppercase. Names are optional, up to 100 characters. Signing secrets must contain 32–256 printable ASCII characters without spaces. No `Authorization` header or pre-issued API key is required to subscribe.
+
+Before storing the subscription, this service POSTs a signed challenge to the callback:
+
+```json
+{
+  "id": "example-event-id",
+  "type": "webhook.verification",
+  "challenge": "64-character-random-hex-value",
+  "sentAt": "2026-12-06T14:00:00Z"
+}
+```
+
+Verify the usual `X-Ticker-*` headers and HMAC with your preconfigured secret, then return HTTP 200 with the **exact challenge string as plain text**, within five seconds. The reference receiver implements this. Do not blindly echo unverified challenges. The signing secret is never sent in the challenge. Failed verification does not create a subscription.
+
+A successful registration returns HTTP 201 with `{ "id": "...", "deletionToken": "..." }`. The deletion token is returned only once; it protects removal of that subscription and is not needed for registration or delivery. To unsubscribe:
+
+```javascript
+const response = await fetch(`${api}/api/v1/webhooks/subscriptions/${id}`, {
+  method: 'DELETE',
+  headers: { 'X-Subscription-Token': deletionToken }
+});
+if (response.status !== 204) throw new Error(`Unsubscribe failed: HTTP ${response.status}`);
+```
+
+Subscriptions are persisted in the backend-only `public.webhook_subscriptions` table and become active without restarting/redeploying the sender. Apply only the new [subscription migration](supabase/migrations/20261206135855_webhook_subscriptions.sql) when preparing a new database; never rerun the old destructive bar migrations. Storage uses the existing backend credentials. The dispatcher refreshes registered receivers every 15 seconds; a locally accepted change updates its cache immediately. In-flight deliveries can still complete after deletion.
+
+The service accepts at most 100 registered receivers, enforced by database slots, and allows 30 registration/deletion requests per minute per running instance. Request bodies are capped at 16 KiB. Callback URLs cannot contain credentials, query strings, or fragments; redirects are refused. The public transport checks DNS at connection time and connects only to validated public addresses, blocking private/loopback/link-local destinations and DNS rebinding. These restrictions apply to self-registered destinations; trusted server-configured loopback targets still work for development.
+
+HTTP 400 means invalid input or callback verification failure; 409 means duplicate URL/capacity/concurrent slot conflict; 413 means the request is too large; 429 means rate limited; 503 means subscription storage is unavailable. An existing URL cannot be anonymously overwritten: unsubscribe first to change its secret or filters. There is no public subscription-list endpoint. Registration works with live ingestion disabled, but prices are only dispatched when `Live__Enabled=true` and the feed receives trades. No new `Live:Targets` entries or redeployment are needed for each subscribing project.
+
+### Configure a receiver manually (optional)
 
 Once that project has an HTTPS endpoint, set:
 
@@ -279,7 +343,7 @@ A working reference receiver is included at [examples/webhook-receiver.mjs](exam
 - Return success promptly after accepting the event. A receiver can process a request before a sender timeout, so duplicates are possible.
 - After exhausted attempts, the batch is logged and dropped. Delivery is best-effort, with no persistent outbox, restart replay, or exactly-once guarantee.
 
-`GET /api/v1/webhooks/status` returns enabled/feed/connected state, receiver count, one-second interval, and `delivery: "best-effort"`. With the checked-in defaults:
+`GET /api/v1/webhooks/status` returns enabled/feed/connected state, the total configured and registered receiver count, the registered-only count, subscription-storage availability, one-second interval, and `delivery: "best-effort"`. With live disabled, an available subscription table, and no receivers:
 
 ```json
 {
@@ -287,6 +351,8 @@ A working reference receiver is included at [examples/webhook-receiver.mjs](exam
   "feed": "iex",
   "connected": false,
   "receiverCount": 0,
+  "registeredReceiverCount": 0,
+  "subscriptionStorageAvailable": true,
   "intervalSeconds": 1,
   "delivery": "best-effort"
 }
@@ -331,15 +397,18 @@ dotnet run --project tests/BackfillChecks/BackfillChecks.csproj
 
 `ApiChecks` hosts the real routes with fake storage and verifies validation, pagination, CORS, outages, live coalescing, five-minute OHLCV/VWAP aggregation, correction replacement, partial reconnect exclusion, and webhook filtering/signatures/retries. `BackfillChecks` uses fake HTTP only and checks `5Min` requests, interrupted-import replay, row-count verification, and completed-job skipping; it never runs a real import.
 
+`ApiChecks` also verifies anonymous self-registration, signed receiver consent, persistence across registry restarts, dynamic delivery without configured targets, private-address rejection at connection time, deletion-token checks, request/rate limits, and public-status secret protection.
+
 An optional isolated schema check uses [tests/check-schema.mjs](tests/check-schema.mjs) with a temporary npm installation of `@electric-sql/pglite`. Pass the npm installation directory, the original schema migration, and the replacement migration in that order:
 
 ```powershell
 $schemaCheckPath = Join-Path $env:TEMP 'trading-bot-sql-validation'
 npm install --prefix $schemaCheckPath @electric-sql/pglite --no-audit --no-fund
 node tests/check-schema.mjs $schemaCheckPath supabase/migrations/20261206000555_backfill_minute_bars.sql supabase/migrations/20261206005149_replace_one_minute_with_five_minute_bars.sql
+node tests/check-subscription-schema.mjs $schemaCheckPath supabase/migrations/20261206135855_webhook_subscriptions.sql
 ```
 
-This checks reset behavior, five-minute timestamp enforcement, upserts, and access controls in an in-memory database. It does not apply either migration to Supabase.
+These check reset behavior, five-minute timestamp enforcement, upserts, subscription capacity/uniqueness, token-scoped deletion, and access controls in an in-memory database. They do not apply migrations to Supabase.
 
 With your existing Alpaca secrets and Node.js installed, this smoke test launches temporary loopback sender/receiver processes, connects to the real test feed, verifies a signed delivery, checks the live cache, and shuts both processes down:
 

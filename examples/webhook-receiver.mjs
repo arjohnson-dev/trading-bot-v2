@@ -32,7 +32,17 @@ const server = http.createServer(async (request, response) => {
       response.writeHead(401).end(); return;
     }
     const event = JSON.parse(raw.toString('utf8'));
-    if (event.id !== eventId || event.type !== 'ticker.updated' || !Array.isArray(event.data)) {
+    if (event.id !== eventId) {
+      response.writeHead(400).end(); return;
+    }
+    if (event.type === 'webhook.verification') {
+      if (typeof event.challenge !== 'string' || !/^[0-9a-f]{64}$/.test(event.challenge)) {
+        response.writeHead(400).end(); return;
+      }
+      response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end(event.challenge);
+      return;
+    }
+    if (event.type !== 'ticker.updated' || !Array.isArray(event.data)) {
       response.writeHead(400).end(); return;
     }
     for (const [id, expires] of seen) if (expires < Date.now()) seen.delete(id);
@@ -46,4 +56,4 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(400).end();
   }
 });
-server.listen(Number(process.env.PORT ?? 5099), '127.0.0.1', () => console.log('Receiver listening on loopback /webhooks/ticker'));
+server.listen(Number(process.env.PORT ?? 5099), process.env.HOST ?? '127.0.0.1', () => console.log('Receiver listening on /webhooks/ticker'));

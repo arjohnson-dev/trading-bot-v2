@@ -9,7 +9,7 @@ public sealed class LiveOptions
     public WebhookTarget[] Targets { get; set; } = [];
 }
 
-/// <summary>A trusted server-configured webhook destination; no public registration endpoint exists.</summary>
+/// <summary>A server-configured or verified self-registered webhook destination.</summary>
 public sealed class WebhookTarget
 {
     /// <summary>Gets or sets a nonsecret name used in delivery logs.</summary>
@@ -20,6 +20,8 @@ public sealed class WebhookTarget
     public string Secret { get; set; } = "";
     /// <summary>Gets or sets a symbol filter; empty means every active symbol.</summary>
     public string[] Symbols { get; set; } = [];
+    /// <summary>Gets or sets whether delivery must use the public-address-only transport.</summary>
+    public bool PublicOnly { get; set; }
 }
 
 /// <summary>A latest traded price, rather than a completed minute bar.</summary>

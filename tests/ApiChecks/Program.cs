@@ -85,7 +85,8 @@ Check(state.FlushBars(DateTimeOffset.Parse("2026-12-04T20:15:00Z")).Length == 0,
 await app.StopAsync();
 
 using var receiver = new FakeReceiver();
-var delivery = new WebhookService(Options.Create(new LiveOptions()), state, new FakeFactory(receiver), NullLogger<WebhookService>.Instance);
+var delivery = new WebhookService(Options.Create(new LiveOptions()), state, new FakeFactory(receiver), NullLogger<WebhookService>.Instance,
+    app.Services.GetRequiredService<WebhookSubscriptions>());
 var target = new WebhookTarget { Name = "test", Url = "https://receiver.example/ticker", Secret = new string('s', 32), Symbols = ["NVDA"] };
 await delivery.DeliverAsync(target, [state.Get("NVDA")!, new LivePrice("iex", "MU", 20, 1, DateTimeOffset.UtcNow)], CancellationToken.None);
 Check(receiver.Bodies.Count == 2 && receiver.Bodies[0] == receiver.Bodies[1] && receiver.Ids[0] == receiver.Ids[1], "stable retry event");
@@ -96,6 +97,7 @@ for (int i = 0; i < receiver.Bodies.Count; i++)
     Check(receiver.Signatures[i] == expected, "HMAC signature");
 }
 Console.WriteLine("PASS: HTTP routes, history validation/pagination, CORS, storage outages, live prices, corrections, coalescing, signed webhook filtering and retries.");
+await WebhookSubscriptionChecks.RunAsync();
 
 sealed class FakeStore : IBarRepository
 {

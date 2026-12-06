@@ -17,20 +17,21 @@ public static class WebhookSignature
 
 /// <summary>Delivers coalesced latest prices to configured receivers, independently of stream ingestion.</summary>
 public sealed class WebhookService(IOptions<LiveOptions> options, LiveState state,
-    IHttpClientFactory clients, ILogger<WebhookService> logger) : BackgroundService
+    IHttpClientFactory clients, ILogger<WebhookService> logger, WebhookSubscriptions subscriptions) : BackgroundService
 {
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Value.Enabled || options.Value.Targets.Length == 0) return;
+        if (!options.Value.Enabled) return;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
+                var targets = options.Value.Targets.Concat(await subscriptions.GetTargetsAsync(stoppingToken)).ToArray();
                 var updates = state.Drain();
                 if (updates.Length == 0) continue;
-                await Task.WhenAll(options.Value.Targets.Select(target => DeliverAsync(target, updates, stoppingToken)));
+                await Task.WhenAll(targets.Select(target => DeliverAsync(target, updates, stoppingToken)));
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
@@ -47,7 +48,8 @@ public sealed class WebhookService(IOptions<LiveOptions> options, LiveState stat
         if (filtered.Length == 0) return;
         string id = Guid.NewGuid().ToString("N");
         string body = JsonSerializer.Serialize(new { id, type = "ticker.updated", sentAt = DateTimeOffset.UtcNow, data = filtered }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        using var client = clients.CreateClient("webhooks");
+        if (target.PublicOnly && !PublicWebhookDestination.TryParse(target.Url, out _)) return;
+        using var client = clients.CreateClient(target.PublicOnly ? "public-webhooks" : "webhooks");
         for (int attempt = 0; attempt < 3; attempt++)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
