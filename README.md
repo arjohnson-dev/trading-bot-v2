@@ -8,6 +8,12 @@ The service also saves five-minute price summaries so projects can display chart
 
 FAKEPACA is a separate test ticker that produces sample prices, including when the stock market is closed. It lets you build and test a live display without waiting for real trading activity. Test prices are kept separate from the stock-price history.
 
+### Supported ticker symbols
+
+Production stocks: AAPL, AMAT, AMD, AMZN, AVGO, CRWV, DELL, GEV, GOOG, GOOGL, INSM, INTC, LLY, LRCX, META, MRVL, MSFT, MU, NBIS, NVDA, ORCL, PLTR, SNDK, SPCX, TSLA.
+
+Test symbol: FAKEPACA (live test prices only; no historical bars).
+
 ## User guide
 
 ### 1. Choose what to receive
