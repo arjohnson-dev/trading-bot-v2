@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live market ticker</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1018; color: #edf3ff; }
+    body { max-width: 1100px; margin: 64px auto; padding: 0 24px; }
+    h1 { font-size: clamp(30px, 5vw, 48px); letter-spacing: -.04em; margin-bottom: 12px; }
+    p { color: #a7b6cc; line-height: 1.6; }
+    form { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin: 32px 0; }
+    label { display: grid; gap: 8px; font-size: 13px; color: #a7b6cc; }
+    input, select, button { font: inherit; border: 1px solid #334258; border-radius: 8px; padding: 12px; background: #131e2d; color: #edf3ff; min-width: 0; }
+    button { background: #b6e85c; color: #102000; font-weight: 700; cursor: pointer; }
+    input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid #b6e85c; outline-offset: 3px; }
+    .connection { display: flex; gap: 12px; align-items: center; margin: 20px 0; }
+    #status { color: #b6e85c; }
+    .window { overflow: hidden; border-block: 1px solid #334258; background: #101a28; }
+    .belt { display: flex; width: max-content; animation: roll 30s linear infinite; }
+    .window:hover .belt, .window:focus-within .belt { animation-play-state: paused; }
+    .group { display: flex; align-items: center; gap: 36px; padding: 24px 36px; }
+    .quote { display: grid; grid-template-columns: auto auto; gap: 4px 14px; white-space: nowrap; }
+    .symbol { font-weight: 700; }
+    .price { color: #b6e85c; font-variant-numeric: tabular-nums; }
+    .trade-time { grid-column: 1 / -1; color: #a7b6cc; font-size: 11px; }
+    .stale { opacity: .55; }
+    #waiting { padding: 24px; }
+    .note { font-size: 13px; }
+    @keyframes roll { to { transform: translateX(-50%); } }
+    @media (prefers-reduced-motion: reduce) { .belt { animation: none; } .window { overflow-x: auto; } }
+    @media (max-width: 650px) { form { grid-template-columns: 1fr; } body { margin-top: 32px; } }
+  </style>
+</head>
+<body>
+  <h1>Live market ticker</h1>
+  <p>A static page connected directly to the public price stream. No backend, registration, or API key.</p>
+  <form id="controls">
+    <label>Service URL
+      <input id="base" type="url" value="https://trading-bot-v2-production-9674ff63.up.railway.app" required>
+    </label>
+    <label>Stream
+      <select id="mode"><option value="test">FAKEPACA · continuous test</option><option value="production">Production stocks</option></select>
+    </label>
+    <label>Production symbols
+      <input id="symbols" value="NVDA,AAPL,MSFT,AMD" disabled placeholder="Leave blank for all production symbols">
+    </label>
+    <button type="submit">Connect</button>
+  </form>
+  <div class="connection"><span id="status" role="status">Connecting…</span><button id="disconnect" type="button">Disconnect</button></div>
+  <div class="window" tabindex="0" aria-label="Live prices. Hover to pause scrolling; focus and use arrow keys when reduced motion is enabled.">
+    <div id="waiting">Waiting for a trade…</div>
+    <div class="belt"><div id="quotes" class="group" role="list"></div><div id="copy" class="group" aria-hidden="true"></div></div>
+  </div>
+  <p class="note">Trade timestamps are shown with each price. Dimmed prices are more than one minute old or disconnected. FAKEPACA is test data; production prices arrive only when the feed produces trades.</p>
+  <script type="module">
+    const form = document.querySelector('#controls');
+    const mode = document.querySelector('#mode');
+    const symbols = document.querySelector('#symbols');
+    const status = document.querySelector('#status');
+    const waiting = document.querySelector('#waiting');
+    const groups = [document.querySelector('#quotes'), document.querySelector('#copy')];
+    const prices = new Map();
+    const nodes = new Map();
+    const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+    let source;
+    let feedConnected = false;
+
+    function paint() {
+      waiting.hidden = prices.size > 0;
+      for (const [symbol, trade] of prices) {
+        if (!nodes.has(symbol)) {
+          nodes.set(symbol, groups.map(group => {
+            const card = document.createElement('div');
+            card.className = 'quote';
+            card.setAttribute('role', 'listitem');
+            const label = document.createElement('span');
+            label.className = 'symbol';
+            label.textContent = symbol;
+            const price = document.createElement('span');
+            price.className = 'price';
+            const time = document.createElement('time');
+            time.className = 'trade-time';
+            card.append(label, price, time);
+            group.append(card);
+            return { card, price, time };
+          }));
+        }
+        for (const node of nodes.get(symbol)) {
+          node.price.textContent = currency.format(trade.price);
+          node.time.dateTime = trade.timestamp;
+          node.time.textContent = `${trade.feed.toUpperCase()} · ${new Date(trade.timestamp).toLocaleTimeString()}`;
+          node.card.classList.toggle('stale', !feedConnected || Date.now() - Date.parse(trade.timestamp) > 60000);
+        }
+      }
+    }
+
+    function connect(event) {
+      event?.preventDefault();
+      source?.close();
+      feedConnected = false;
+      prices.clear(); nodes.clear();
+      groups.forEach(group => group.replaceChildren());
+      waiting.textContent = 'Waiting for a trade…';
+      paint();
+      try {
+        const base = new URL(document.querySelector('#base').value);
+        if (!['http:', 'https:'].includes(base.protocol)) throw new Error('Use an HTTP or HTTPS service URL.');
+        const path = mode.value === 'test' ? '/api/v1/tickers/test/stream' : '/api/v1/tickers/stream';
+        const url = new URL(path, base);
+        if (mode.value === 'production' && symbols.value.trim()) url.searchParams.set('symbols', symbols.value.trim());
+        const current = new EventSource(url);
+        source = current;
+        status.textContent = 'Connecting…';
+        current.onopen = () => { if (source === current) status.textContent = 'Stream open · waiting for feed status'; };
+        current.addEventListener('status', event => {
+          if (source !== current) return;
+          const state = JSON.parse(event.data);
+          feedConnected = mode.value === 'test' ? state.testConnected : state.connected;
+          status.textContent = feedConnected ? 'Live' : 'Stream open · upstream reconnecting or disabled';
+          paint();
+        });
+        current.addEventListener('ticker.updated', event => {
+          if (source !== current) return;
+          for (const trade of JSON.parse(event.data).data) prices.set(trade.symbol, trade);
+          paint();
+        });
+        current.onerror = () => {
+          if (source !== current) return;
+          feedConnected = false;
+          status.textContent = current.readyState === EventSource.CLOSED
+            ? 'Stream unavailable · check service URL, symbols, or deployment'
+            : 'Connection interrupted · reconnecting…';
+          paint();
+        };
+      } catch (error) { status.textContent = error.message; }
+    }
+    form.addEventListener('submit', connect);
+    mode.addEventListener('change', () => { symbols.disabled = mode.value === 'test'; connect(); });
+    document.querySelector('#disconnect').addEventListener('click', () => {
+      source?.close(); source = null;
+      feedConnected = false;
+      status.textContent = 'Disconnected';
+      paint();
+    });
+    window.addEventListener('pagehide', () => source?.close());
+    window.addEventListener('pageshow', event => { if (event.persisted) connect(); });
+    setInterval(paint, 5000);
+    connect();
+  </script>
+</body>
+</html>

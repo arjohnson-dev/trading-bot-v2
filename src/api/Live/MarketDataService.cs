@@ -9,8 +9,7 @@ public sealed class MarketDataService(IOptions<LiveOptions> options, IConfigurat
     /// <inheritdoc />
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
         options.Value.Enabled ? StreamAsync(options.Value.Feed, primary: true, stoppingToken) : Task.CompletedTask,
-        options.Value.TestEnabled && !(options.Value.Enabled && options.Value.Feed == "test")
-            ? StreamAsync("test", primary: false, stoppingToken) : Task.CompletedTask,
+        options.Value.TestEnabled ? StreamAsync("test", primary: false, stoppingToken) : Task.CompletedTask,
         PersistAsync(stoppingToken));
 
     private async Task StreamAsync(string feed, bool primary, CancellationToken stoppingToken)
@@ -50,7 +49,7 @@ public sealed class MarketDataService(IOptions<LiveOptions> options, IConfigurat
 
     private async Task PersistAsync(CancellationToken token)
     {
-        if (!options.Value.Enabled || options.Value.Feed == "test") return;
+        if (!options.Value.Enabled) return;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {

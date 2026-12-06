@@ -1,14 +1,11 @@
 using Microsoft.Extensions.Options;
-using Microsoft.AspNetCore.RateLimiting;
-using System.Text.Json;
-using System.Threading.RateLimiting;
 
-/// <summary>Builds the personal-project HTTP API and its independently hosted live services.</summary>
+/// <summary>Hosts public market-data reads and observer streams independently of bar persistence.</summary>
 public static class ApiApplication
 {
-    /// <summary>Creates an HTTP host with configuration, routes, CORS, storage, and live services.</summary>
-    /// <param name="args">ASP.NET Core command-line settings.</param>
-    /// <param name="configure">Optional host customization for isolated integration checks.</param>
+    /// <summary>Creates the HTTP host, market ingestion, and one shared price publisher.</summary>
+    /// <param name="args">Host configuration arguments.</param>
+    /// <param name="configure">Optional customization for isolated checks.</param>
     /// <returns>The configured application, not yet listening.</returns>
     public static WebApplication Build(string[] args, Action<WebApplicationBuilder>? configure = null)
     {
@@ -19,52 +16,26 @@ public static class ApiApplication
             ContentRootPath = AppContext.BaseDirectory
         });
         builder.Configuration.AddUserSecrets<CredentialsManager>(optional: true).AddEnvironmentVariables().AddCommandLine(args);
-        builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 16 * 1024);
-        builder.Services.AddRateLimiter(options =>
-        {
-            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddFixedWindowLimiter("subscriptions", limiter =>
-            {
-                limiter.PermitLimit = 30;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
-        });
         builder.Services.AddOptions<LiveOptions>().Bind(builder.Configuration.GetSection("Live"))
-            .Validate(settings => settings.Feed is "iex" or "sip" or "test", "Live:Feed must be iex, sip, or test.")
+            .Validate(settings => settings.Feed is "iex" or "sip", "Live:Feed must be iex or sip; FAKEPACA has its own test stream.")
             .Validate(settings => !(settings.Enabled || settings.TestEnabled) || (!string.IsNullOrWhiteSpace(builder.Configuration["Alpaca:Key"])
                 && !string.IsNullOrWhiteSpace(builder.Configuration["Alpaca:Secret"])), "Configure Alpaca:Key and Alpaca:Secret before enabling live data.")
-            .Validate(settings => settings.Targets.All(target => Uri.TryCreate(target.Url, UriKind.Absolute, out var url)
-                && (url.Scheme == "https" || (url.Scheme == "http" && url.IsLoopback))
-                && url.UserInfo.Length == 0 && url.Fragment.Length == 0 && url.Query.Length == 0
-                && (target.Secret.Length == 0 || target.Secret.Length >= 32) && target.Symbols.All(symbol => TickerCatalog.All.Contains(symbol))),
-                "Webhook targets need HTTPS (or HTTP loopback), no URL credentials/query, known symbols, and an optional signing secret of at least 32 characters.")
             .ValidateOnStart();
         builder.Services.AddHttpClient<IBarRepository, SupabaseBarRepository>(client => client.Timeout = TimeSpan.FromSeconds(20));
-        builder.Services.AddHttpClient("webhooks").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-        builder.Services.AddHttpClient("public-webhooks").ConfigurePrimaryHttpMessageHandler(PublicWebhookDestination.CreateHandler);
-        builder.Services.AddHttpClient<IWebhookSubscriptionStore, SupabaseWebhookSubscriptionStore>(client => client.Timeout = TimeSpan.FromSeconds(10));
-        builder.Services.AddSingleton<WebhookSubscriptions>();
         builder.Services.AddSingleton<LiveState>();
+        builder.Services.AddSingleton<LivePricePublisher>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<LivePricePublisher>());
         builder.Services.AddHostedService<MarketDataService>();
-        builder.Services.AddHostedService<WebhookService>();
         builder.Services.AddProblemDetails();
-        builder.Services.AddCors(options =>
-        {
-            options.AddDefaultPolicy(policy =>
-            {
-                string[] origins = builder.Configuration.GetSection("Api:AllowedOrigins").Get<string[]>() ?? [];
-                if (origins.Length > 0) policy.WithOrigins(origins).WithMethods("GET").AllowAnyHeader();
-            });
-            options.AddPolicy("public-subscriptions", policy => policy.AllowAnyOrigin().WithMethods("POST", "DELETE").AllowAnyHeader());
-        });
+        builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().WithMethods("GET").AllowAnyHeader()));
         configure?.Invoke(builder);
         var app = builder.Build();
         app.UseExceptionHandler();
         app.UseCors();
-        app.UseRateLimiter();
         app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
         app.MapGet("/api/v1/tickers", () => Results.Ok(new { symbols = TickerCatalog.Stocks, testSymbol = TickerCatalog.TestSymbol, historyFeeds = new[] { "sip", "iex" } }));
+        app.MapGet("/api/v1/tickers/stream", LivePriceStream.Open);
+        app.MapGet("/api/v1/tickers/test/stream", LivePriceStream.OpenTest);
         app.MapGet("/api/v1/tickers/{symbol}/bars", ReadBarsAsync);
         app.MapGet("/api/v1/tickers/{symbol}/latest", ReadLatestAsync);
         app.MapGet("/api/v1/tickers/{symbol}/live", (string symbol, LiveState state, IOptions<LiveOptions> settings, HttpContext context) =>
@@ -73,69 +44,22 @@ public static class ApiApplication
             symbol = symbol.Trim().ToUpperInvariant();
             if (!TickerCatalog.All.Contains(symbol)) return Results.NotFound();
             bool test = symbol == TickerCatalog.TestSymbol;
-            bool enabled = test ? settings.Value.TestEnabled || (settings.Value.Enabled && settings.Value.Feed == "test") : settings.Value.Enabled;
+            bool enabled = test ? settings.Value.TestEnabled : settings.Value.Enabled;
             var price = state.Get(symbol);
             return price is null ? Results.NotFound(new { error = "No live trade received for this symbol.", enabled })
                 : Results.Ok(new { connected = test ? state.TestConnected : state.Connected, data = price });
         });
-        app.MapGet("/api/v1/webhooks/status", async (LiveState state, IOptions<LiveOptions> settings, WebhookSubscriptions subscriptions, CancellationToken token) =>
+        app.MapGet("/api/v1/stream/status", (LiveState state, IOptions<LiveOptions> settings, LivePricePublisher publisher) => Results.Ok(new
         {
-            var registered = await subscriptions.GetTargetsAsync(token);
-            return Results.Ok(new
-            {
-                enabled = settings.Value.Enabled,
-                feed = settings.Value.Feed,
-                connected = state.Connected,
-                testEnabled = settings.Value.TestEnabled || (settings.Value.Enabled && settings.Value.Feed == "test"),
-                testConnected = state.TestConnected,
-                receiverCount = settings.Value.Targets.Length + registered.Length,
-                registeredReceiverCount = registered.Length,
-                subscriptionStorageAvailable = subscriptions.StorageAvailable,
-                intervalSeconds = 1,
-                delivery = "best-effort"
-            });
-        });
-        app.MapPost("/api/v1/webhooks/subscriptions", RegisterWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
-        app.MapPost("/api/v1/webhooks/test/subscriptions", RegisterTestWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
-        app.MapDelete("/api/v1/webhooks/subscriptions/{id:guid}", DeleteWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
+            enabled = settings.Value.Enabled,
+            feed = settings.Value.Feed,
+            connected = state.Connected,
+            testEnabled = settings.Value.TestEnabled,
+            testConnected = state.TestConnected,
+            listenerCount = publisher.ListenerCount,
+            intervalSeconds = 1
+        }));
         return app;
-    }
-
-    private static Task<IResult> RegisterTestWebhookAsync(WebhookRegistration input, WebhookSubscriptions subscriptions,
-        HttpContext context, CancellationToken token)
-    {
-        if (input.Symbols?.Any(symbol => !string.Equals(symbol?.Trim(), TickerCatalog.TestSymbol, StringComparison.OrdinalIgnoreCase)) == true)
-            return Task.FromResult<IResult>(Results.Problem("The test endpoint subscribes only to FAKEPACA.", statusCode: 400));
-        return RegisterWebhookAsync(input with { Symbols = [TickerCatalog.TestSymbol] }, subscriptions, context, token);
-    }
-
-    private static async Task<IResult> RegisterWebhookAsync(WebhookRegistration input, WebhookSubscriptions subscriptions,
-        HttpContext context, CancellationToken token)
-    {
-        context.Response.Headers.CacheControl = "no-store";
-        try
-        {
-            var result = await subscriptions.RegisterAsync(input, token);
-            return Results.Created($"/api/v1/webhooks/subscriptions/{result.Id:D}", result);
-        }
-        catch (WebhookRegistrationException error) { return Results.Problem(error.Message, statusCode: error.StatusCode); }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
-        { return Results.Problem("Subscription storage is unavailable.", statusCode: 503); }
-    }
-
-    private static async Task<IResult> DeleteWebhookAsync(Guid id, WebhookSubscriptions subscriptions,
-        HttpContext context, CancellationToken token)
-    {
-        context.Response.Headers.CacheControl = "no-store";
-        try
-        {
-            return await subscriptions.DeleteAsync(id, context.Request.Headers["X-Subscription-Token"].ToString(), token)
-                ? Results.NoContent() : Results.NotFound();
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
-        { return Results.Problem("Subscription storage is unavailable.", statusCode: 503); }
     }
 
     private static async Task<IResult> ReadBarsAsync(string symbol, string? feed, DateTimeOffset? from, DateTimeOffset? to,

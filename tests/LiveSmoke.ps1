@@ -1,61 +1,64 @@
-param([switch]$Signed)
+param([string]$BaseUrl = '')
 $ErrorActionPreference = 'Stop'
-$repoPath = Split-Path $PSScriptRoot -Parent
-$appDll = Join-Path $repoPath 'src\api\bin\Debug\net10.0\api.dll'
-if (-not (Test-Path -LiteralPath $appDll)) { throw 'Build the solution first.' }
-$signingSecret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$receiverProcess = $null
 $appProcess = $null
+$client = [Net.Http.HttpClient]::new()
+$response = $null
+$reader = $null
+$timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(40))
 try {
-    $receiverInfo = [Diagnostics.ProcessStartInfo]::new('node')
-    $receiverInfo.ArgumentList.Add((Join-Path $repoPath 'examples\webhook-receiver.mjs'))
-    $receiverInfo.UseShellExecute = $false
-    $receiverInfo.CreateNoWindow = $true
-    $receiverInfo.RedirectStandardOutput = $true
-    $receiverInfo.RedirectStandardError = $true
-    $receiverInfo.Environment['PORT'] = '5099'
-    if ($Signed) { $receiverInfo.Environment['TICKER_WEBHOOK_SECRET'] = $signingSecret }
-    else { $receiverInfo.Environment.Remove('TICKER_WEBHOOK_SECRET') | Out-Null }
-    $receiverProcess = [Diagnostics.Process]::Start($receiverInfo)
-    $firstLine = $receiverProcess.StandardOutput.ReadLineAsync()
-    if (-not $firstLine.Wait(10000) -or $receiverProcess.HasExited) { throw 'Receiver could not start; check port 5099.' }
-
-    $appInfo = [Diagnostics.ProcessStartInfo]::new('dotnet')
-    $appInfo.ArgumentList.Add($appDll)
-    $appInfo.ArgumentList.Add('--urls')
-    $appInfo.ArgumentList.Add('http://127.0.0.1:5138')
-    # Isolate this smoke test from persistent receiver registrations and historical storage.
-    $appInfo.ArgumentList.Add('--Supabase:Url=')
-    $appInfo.UseShellExecute = $false
-    $appInfo.CreateNoWindow = $true
-    $appInfo.RedirectStandardOutput = $true
-    $appInfo.RedirectStandardError = $true
-    $appInfo.Environment['Live__Enabled'] = 'false'
-    $appInfo.Environment['Live__Feed'] = 'iex'
-    $appInfo.Environment['Live__Targets__0__Name'] = 'local-smoke'
-    $appInfo.Environment['Live__Targets__0__Url'] = 'http://127.0.0.1:5099/webhooks/ticker'
-    if ($Signed) { $appInfo.Environment['Live__Targets__0__Secret'] = $signingSecret }
-    else { $appInfo.ArgumentList.Add('--Live:Targets:0:Secret=') }
-    $appInfo.Environment['Live__Targets__0__Symbols__0'] = 'FAKEPACA'
-    $appProcess = [Diagnostics.Process]::Start($appInfo)
-    $appOutput = $appProcess.StandardOutput.ReadToEndAsync()
-    $appErrors = $appProcess.StandardError.ReadToEndAsync()
-    $line = $receiverProcess.StandardOutput.ReadLineAsync()
-    if (-not $line.Wait(40000)) { throw 'No webhook arrived within 40 seconds; check Alpaca credentials and available stream connections.' }
-    $event = $line.Result | ConvertFrom-Json
-    if ($event.type -ne 'ticker.updated' -or $event.data[0].symbol -ne 'FAKEPACA') { throw 'Unexpected webhook data.' }
-    $live = Invoke-RestMethod 'http://127.0.0.1:5138/api/v1/tickers/FAKEPACA/live'
-    if (-not $live.connected -or $live.data.feed -ne 'test') { throw 'Live cache was not connected.' }
-    $status = Invoke-RestMethod 'http://127.0.0.1:5138/api/v1/webhooks/status'
-    if ($status.enabled -or $status.feed -ne 'iex' -or -not $status.testEnabled -or -not $status.testConnected) { throw 'Test stream is not independent of the primary feed.' }
-    $deliveryMode = if ($Signed) { 'signed POST and HMAC verification' } else { 'unsigned POST with no shared secret' }
-    Write-Output "PASS: independent Alpaca FAKEPACA stream -> $deliveryMode -> receiver, plus live HTTP cache. Primary feed configuration stays iex; no production bars were written."
-}
-finally {
-    foreach ($child in @($appProcess, $receiverProcess)) {
-        if ($null -ne $child) {
-            if (-not $child.HasExited) { $child.Kill($true); $child.WaitForExit() }
-            $child.Dispose()
+    if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+        $repoPath = Split-Path $PSScriptRoot -Parent
+        $appDll = Join-Path $repoPath 'src/api/bin/Debug/net10.0/api.dll'
+        if (-not (Test-Path -LiteralPath $appDll)) { throw 'Build the solution first.' }
+        $BaseUrl = 'http://127.0.0.1:5138'
+        $info = [Diagnostics.ProcessStartInfo]::new('dotnet')
+        $info.ArgumentList.Add($appDll)
+        $info.ArgumentList.Add('--urls')
+        $info.ArgumentList.Add($BaseUrl)
+        $info.ArgumentList.Add('--Live:Enabled=false')
+        $info.ArgumentList.Add('--Supabase:Url=')
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $appProcess = [Diagnostics.Process]::Start($info)
+        $appOutput = $appProcess.StandardOutput.ReadToEndAsync()
+        $appErrors = $appProcess.StandardError.ReadToEndAsync()
+        $healthy = $false
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            if ($appProcess.HasExited) { throw 'Service exited before becoming healthy.' }
+            try { $null = Invoke-RestMethod "$BaseUrl/health" -TimeoutSec 1; $healthy = $true; break }
+            catch { Start-Sleep -Milliseconds 200 }
         }
+        if (-not $healthy) { throw 'Service did not start; check port 5138.' }
+    }
+    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, ($BaseUrl.TrimEnd('/') + '/api/v1/tickers/test/stream'))
+    $request.Headers.Add('Origin', 'https://frontend-only.example')
+    try {
+        $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $timeout.Token).GetAwaiter().GetResult()
+    } finally { $request.Dispose() }
+    if (-not $response.IsSuccessStatusCode -or $response.Content.Headers.ContentType.MediaType -ne 'text/event-stream') { throw 'Public event stream is unavailable; deploy the current application first.' }
+    if (($response.Headers.GetValues('Access-Control-Allow-Origin') | Select-Object -First 1) -ne '*') { throw 'Event stream is not public across browser origins.' }
+    $reader = [IO.StreamReader]::new($response.Content.ReadAsStream())
+    $eventType = ''
+    $trade = $null
+    while ($null -eq $trade) {
+        $line = $reader.ReadLineAsync($timeout.Token).GetAwaiter().GetResult()
+        if ($null -eq $line) { throw 'Event stream ended before a price arrived.' }
+        if ($line.StartsWith('event:')) { $eventType = $line.Substring(6).Trim() }
+        if ($line.StartsWith('data:') -and $eventType -eq 'ticker.updated') {
+            $trade = ($line.Substring(5).Trim() | ConvertFrom-Json).data[0]
+        }
+    }
+    if ($trade.symbol -ne 'FAKEPACA' -or $trade.feed -ne 'test') { throw 'Unexpected test data.' }
+    Write-Output 'PASS: public observer received a FAKEPACA event through SSE without registration, keys, or a backend receiver.'
+} finally {
+    if ($null -ne $reader) { $reader.Dispose() }
+    if ($null -ne $response) { $response.Dispose() }
+    $timeout.Dispose()
+    $client.Dispose()
+    if ($null -ne $appProcess) {
+        if (-not $appProcess.HasExited) { $appProcess.Kill($true); $appProcess.WaitForExit() }
+        $appProcess.Dispose()
     }
 }

@@ -1,25 +1,32 @@
 using System.Text.Json;
 
-/// <summary>Maintains bounded latest-price snapshots for HTTP reads and once-per-second batches.</summary>
+/// <summary>Shares the latest trades and production-bar aggregation independently of observers.</summary>
 public sealed class LiveState
 {
     private readonly object gate = new();
     private readonly Dictionary<string, LivePrice> latest = [];
-    private readonly Dictionary<string, LivePrice> pending = [];
+    private long version;
     private bool connected;
     private bool testConnected;
     private readonly FiveMinuteBarAggregator barAggregator = new();
 
     /// <summary>Gets or sets whether the primary upstream stream is authenticated and subscribed.</summary>
-    public bool Connected { get { lock (gate) return connected; } set { lock (gate) connected = value; } }
+    public bool Connected { get { lock (gate) return connected; } set { lock (gate) { if (connected != value) { connected = value; version++; } } } }
 
     /// <summary>Gets or sets whether Alpaca's separate test endpoint is connected.</summary>
-    public bool TestConnected { get { lock (gate) return testConnected; } set { lock (gate) testConnected = value; } }
+    public bool TestConnected { get { lock (gate) return testConnected; } set { lock (gate) { if (testConnected != value) { testConnected = value; version++; } } } }
 
     /// <summary>Gets the latest price for one symbol, or null before a trade arrives.</summary>
     /// <param name="symbol">The symbol to read.</param>
     /// <returns>The last received price.</returns>
     public LivePrice? Get(string symbol) { lock (gate) return latest.GetValueOrDefault(symbol); }
+
+    /// <summary>Reads one consistent snapshot without consuming prices or completed bars.</summary>
+    /// <returns>Versioned cached trades and connection state.</returns>
+    public LiveSnapshot ReadSnapshot()
+    {
+        lock (gate) return new(version, connected, testConnected, latest.Values.OrderBy(price => price.Symbol, StringComparer.Ordinal).ToArray());
+    }
 
     /// <summary>Accepts upstream events, caching trades and buffering source minute bars for five-minute aggregation.</summary>
     /// <param name="message">An Alpaca JSON event array.</param>
@@ -41,8 +48,9 @@ public sealed class LiveState
                 if (price.Price <= 0 || price.Size < 0) throw new JsonException("Invalid trade values.");
                 lock (gate)
                 {
-                    if (latest.TryGetValue(symbol, out var old) && old.Timestamp > time) continue;
-                    latest[symbol] = pending[symbol] = price;
+                    if (latest.TryGetValue(symbol, out var old) && (old.Timestamp > time || old == price)) continue;
+                    latest[symbol] = price;
+                    version++;
                 }
             }
             else if (feed != "test")
@@ -68,15 +76,11 @@ public sealed class LiveState
     /// <returns>Aggregated OHLCV bars, never raw one-minute samples.</returns>
     public FiveMinuteBar[] FlushBars(DateTimeOffset completeThrough) { lock (gate) return barAggregator.Flush(completeThrough); }
 
-    /// <summary>Atomically takes changed prices; multiple trades per symbol coalesce into the newest one.</summary>
-    /// <returns>At most one update for each subscribed symbol.</returns>
-    public LivePrice[] Drain()
-    {
-        lock (gate)
-        {
-            var result = pending.Values.OrderBy(price => price.Symbol, StringComparer.Ordinal).ToArray();
-            pending.Clear();
-            return result;
-        }
-    }
 }
+
+/// <summary>A consistent, versioned view of the shared market-data state.</summary>
+/// <param name="Version">Changes when a latest trade or connection flag changes.</param>
+/// <param name="Connected">Primary stream connection state.</param>
+/// <param name="TestConnected">FAKEPACA stream connection state.</param>
+/// <param name="Prices">Available latest trades, ordered by symbol.</param>
+public sealed record LiveSnapshot(long Version, bool Connected, bool TestConnected, LivePrice[] Prices);
