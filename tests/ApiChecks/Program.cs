@@ -17,6 +17,7 @@ await using var app = ApiApplication.Build([], builder =>
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["Live:Enabled"] = "false",
+        ["Live:TestEnabled"] = "false",
         ["Api:AllowedOrigins:0"] = "https://my-project.example"
     });
     builder.Services.AddSingleton<IBarRepository>(store);
@@ -60,6 +61,16 @@ state.Accept("[{\"T\":\"t\",\"S\":\"NVDA\",\"p\":123.456789,\"s\":3,\"t\":\"2026
 state.Accept("[{\"T\":\"t\",\"S\":\"NVDA\",\"p\":100,\"s\":1,\"t\":\"2026-12-04T20:00:01Z\"}]", "iex");
 Check(state.Get("NVDA")!.Price == 123.456789m && state.Drain().Length == 1 && state.Drain().Length == 0, "coalescing/out-of-order handling");
 Check((await http.GetAsync("/api/v1/tickers/NVDA/live")).IsSuccessStatusCode, "live API");
+state.Connected = true;
+state.TestConnected = true;
+state.Accept("[{\"T\":\"t\",\"S\":\"FAKEPACA\",\"p\":100,\"s\":1,\"t\":\"2026-12-04T20:00:02Z\"}]", "test");
+using (var fakeLive = JsonDocument.Parse(await http.GetStringAsync("/api/v1/tickers/FAKEPACA/live")))
+    Check(fakeLive.RootElement.GetProperty("connected").GetBoolean(), "test live route did not use test connection state");
+state.TestConnected = false;
+using (var fakeLive = JsonDocument.Parse(await http.GetStringAsync("/api/v1/tickers/FAKEPACA/live")))
+    Check(!fakeLive.RootElement.GetProperty("connected").GetBoolean(), "test disconnection masked by production connection");
+using (var productionLive = JsonDocument.Parse(await http.GetStringAsync("/api/v1/tickers/NVDA/live")))
+    Check(productionLive.RootElement.GetProperty("connected").GetBoolean(), "test disconnection changed production state");
 for (int minute = 0; minute < 5; minute++)
 {
     state.Accept(JsonSerializer.Serialize(new[] { new {
@@ -67,6 +78,10 @@ for (int minute = 0; minute < 5; minute++)
         v = 100 * (minute + 1), n = 5, vw = 10.5m + minute,
         t = DateTimeOffset.Parse("2026-12-04T20:00:00Z").AddMinutes(minute)
     } }), "iex");
+    state.Accept(JsonSerializer.Serialize(new[] { new {
+        T = "t", S = "FAKEPACA", p = 100 + minute, s = 1,
+        t = DateTimeOffset.Parse("2026-12-04T20:00:00Z").AddMinutes(minute)
+    } }), "test");
 }
 Check(state.FlushBars(DateTimeOffset.Parse("2026-12-04T20:04:00Z")).Length == 0, "incomplete five-minute bar persisted");
 var aggregate = state.FlushBars(DateTimeOffset.Parse("2026-12-04T20:05:00Z")).Single();
@@ -96,6 +111,16 @@ for (int i = 0; i < receiver.Bodies.Count; i++)
     string expected = "sha256=" + Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(target.Secret), Encoding.UTF8.GetBytes(receiver.Times[i] + "." + receiver.Bodies[i])));
     Check(receiver.Signatures[i] == expected, "HMAC signature");
 }
+var allTarget = new WebhookTarget { Name = "production", Url = target.Url, Secret = target.Secret };
+await delivery.DeliverAsync(allTarget, [state.Get("NVDA")!, state.Get("FAKEPACA")!], CancellationToken.None);
+using (var payload = JsonDocument.Parse(receiver.Bodies.Last()))
+    Check(payload.RootElement.GetProperty("data").GetArrayLength() == 1
+        && payload.RootElement.GetProperty("data")[0].GetProperty("symbol").GetString() == "NVDA", "FAKEPACA leaked into default production webhook");
+await delivery.DeliverAsync(new WebhookTarget { Name = "test", Url = target.Url, Secret = target.Secret, Symbols = ["FAKEPACA"] },
+    [state.Get("NVDA")!, state.Get("FAKEPACA")!], CancellationToken.None);
+using (var payload = JsonDocument.Parse(receiver.Bodies.Last()))
+    Check(payload.RootElement.GetProperty("data").GetArrayLength() == 1
+        && payload.RootElement.GetProperty("data")[0].GetProperty("symbol").GetString() == "FAKEPACA", "explicit FAKEPACA webhook did not isolate test data");
 Console.WriteLine("PASS: HTTP routes, history validation/pagination, CORS, storage outages, live prices, corrections, coalescing, signed webhook filtering and retries.");
 await WebhookSubscriptionChecks.RunAsync();
 

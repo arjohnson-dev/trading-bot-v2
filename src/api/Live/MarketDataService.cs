@@ -2,40 +2,47 @@ using Microsoft.Extensions.Options;
 using System.Net.WebSockets;
 using System.Text.Json;
 
-/// <summary>Maintains one live feed connection; it never calls historical or backfill endpoints.</summary>
+/// <summary>Maintains a primary feed and optional independent test feed; only production bars are persisted.</summary>
 public sealed class MarketDataService(IOptions<LiveOptions> options, IConfiguration configuration,
     LiveState state, IBarRepository repository, ILogger<MarketDataService> logger) : BackgroundService
 {
     /// <inheritdoc />
-    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(StreamAsync(stoppingToken), PersistAsync(stoppingToken));
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
+        options.Value.Enabled ? StreamAsync(options.Value.Feed, primary: true, stoppingToken) : Task.CompletedTask,
+        options.Value.TestEnabled && !(options.Value.Enabled && options.Value.Feed == "test")
+            ? StreamAsync("test", primary: false, stoppingToken) : Task.CompletedTask,
+        PersistAsync(stoppingToken));
 
-    private async Task StreamAsync(CancellationToken stoppingToken)
+    private async Task StreamAsync(string feed, bool primary, CancellationToken stoppingToken)
     {
-        var settings = options.Value;
-        if (!settings.Enabled) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                using var connection = new AlpacaConnectionManager(settings.Feed, configuration["Alpaca:Key"] ?? "", configuration["Alpaca:Secret"] ?? "");
+                using var connection = new AlpacaConnectionManager(feed, configuration["Alpaca:Key"] ?? "", configuration["Alpaca:Secret"] ?? "");
                 await connection.ConnectAsync(stoppingToken);
-                await connection.SubscribeAsync(settings.Feed == "test" ? [TickerCatalog.TestSymbol] : TickerCatalog.Stocks,
-                    settings.Feed != "test", stoppingToken);
-                state.ResetBarAggregation(DateTimeOffset.UtcNow);
-                state.Connected = true;
-                logger.LogInformation("Live {Feed} stream connected.", settings.Feed);
+                await connection.SubscribeAsync(feed == "test" ? [TickerCatalog.TestSymbol] : TickerCatalog.Stocks,
+                    feed != "test", stoppingToken);
+                if (feed != "test") state.ResetBarAggregation(DateTimeOffset.UtcNow);
+                if (primary) state.Connected = true;
+                if (feed == "test") state.TestConnected = true;
+                logger.LogInformation("Live {Feed} stream connected.", feed);
                 while (!stoppingToken.IsCancellationRequested)
                 {
-                    state.Accept(await connection.ReceiveMessageAsync(stoppingToken), settings.Feed);
+                    state.Accept(await connection.ReceiveMessageAsync(stoppingToken), feed);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) when (error is WebSocketException or InvalidOperationException or JsonException
                 or HttpRequestException or OperationCanceledException or KeyNotFoundException or FormatException)
             {
-                logger.LogWarning("Live stream interrupted ({ErrorType}); reconnecting in five seconds.", error.GetType().Name);
+                logger.LogWarning("Live {Feed} stream interrupted ({ErrorType}); reconnecting in five seconds.", feed, error.GetType().Name);
             }
-            finally { state.Connected = false; }
+            finally
+            {
+                if (primary) state.Connected = false;
+                if (feed == "test") state.TestConnected = false;
+            }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }

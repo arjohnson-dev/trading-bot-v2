@@ -3,7 +3,7 @@ import http from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const secret = process.env.TICKER_WEBHOOK_SECRET;
-if (!secret || secret.length < 32) throw new Error('Set TICKER_WEBHOOK_SECRET to the same 32+ character signing secret as the sender.');
+if (secret && secret.length < 32) throw new Error('An optional TICKER_WEBHOOK_SECRET must contain at least 32 characters.');
 const seen = new Map();
 const server = http.createServer(async (request, response) => {
   if (request.method !== 'POST' || request.url !== '/webhooks/ticker') {
@@ -23,19 +23,25 @@ const server = http.createServer(async (request, response) => {
     const eventId = request.headers['x-ticker-event-id'];
     if (typeof timestamp !== 'string' || !/^\d+$/.test(timestamp)
       || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
-      || typeof signature !== 'string' || !/^sha256=[0-9a-f]{64}$/.test(signature)
       || typeof eventId !== 'string' || !/^[0-9a-f]{32}$/.test(eventId)) {
       response.writeHead(401).end(); return;
     }
-    const expected = createHmac('sha256', secret).update(timestamp + '.').update(raw).digest();
-    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) {
-      response.writeHead(401).end(); return;
+    if (secret) {
+      if (typeof signature !== 'string' || !/^sha256=[0-9a-f]{64}$/.test(signature)) {
+        response.writeHead(401).end(); return;
+      }
+      const expected = createHmac('sha256', secret).update(timestamp + '.').update(raw).digest();
+      if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) {
+        response.writeHead(401).end(); return;
+      }
     }
     const event = JSON.parse(raw.toString('utf8'));
     if (event.id !== eventId) {
       response.writeHead(400).end(); return;
     }
     if (event.type === 'webhook.verification') {
+      // Compatibility for older signed senders; new subscriptions do not issue challenges.
+      if (!secret) { response.writeHead(400).end(); return; }
       if (typeof event.challenge !== 'string' || !/^[0-9a-f]{64}$/.test(event.challenge)) {
         response.writeHead(400).end(); return;
       }

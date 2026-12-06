@@ -22,7 +22,7 @@ public sealed class WebhookService(IOptions<LiveOptions> options, LiveState stat
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Value.Enabled) return;
+        if (!options.Value.Enabled && !options.Value.TestEnabled) return;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
@@ -44,7 +44,9 @@ public sealed class WebhookService(IOptions<LiveOptions> options, LiveState stat
     /// <returns>A task that completes after success or exhausted attempts.</returns>
     public async Task DeliverAsync(WebhookTarget target, LivePrice[] prices, CancellationToken token)
     {
-        var filtered = prices.Where(price => target.Symbols.Length == 0 || target.Symbols.Contains(price.Symbol)).ToArray();
+        var filtered = prices.Where(price => target.Symbols.Length == 0
+            ? price.Symbol != TickerCatalog.TestSymbol || options.Value.Feed == "test"
+            : target.Symbols.Contains(price.Symbol)).ToArray();
         if (filtered.Length == 0) return;
         string id = Guid.NewGuid().ToString("N");
         string body = JsonSerializer.Serialize(new { id, type = "ticker.updated", sentAt = DateTimeOffset.UtcNow, data = filtered }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
@@ -58,7 +60,8 @@ public sealed class WebhookService(IOptions<LiveOptions> options, LiveState stat
             using var request = new HttpRequestMessage(HttpMethod.Post, target.Url) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
             request.Headers.Add("X-Ticker-Event-Id", id);
             request.Headers.Add("X-Ticker-Timestamp", timestamp);
-            request.Headers.Add("X-Ticker-Signature", "sha256=" + WebhookSignature.Compute(target.Secret, timestamp, body));
+            if (target.Secret.Length > 0)
+                request.Headers.Add("X-Ticker-Signature", "sha256=" + WebhookSignature.Compute(target.Secret, timestamp, body));
             try
             {
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);

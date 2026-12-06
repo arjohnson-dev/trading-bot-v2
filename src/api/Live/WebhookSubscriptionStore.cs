@@ -3,21 +3,21 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-/// <summary>A persisted, verified receiver. Secret fields are never exposed by public read endpoints.</summary>
+/// <summary>A persisted public receiver. Optional secrets are never exposed by public read endpoints.</summary>
 public sealed record WebhookSubscription(
     [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("slot")] int Slot,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("url")] string Url,
-    [property: JsonPropertyName("secret")] string Secret,
+    [property: JsonPropertyName("secret")] string? Secret,
     [property: JsonPropertyName("symbols")] string[] Symbols,
     [property: JsonPropertyName("deletion_token_hash")] string DeletionTokenHash)
 {
     /// <summary>Creates delivery settings for a public receiver.</summary>
-    public WebhookTarget ToTarget() => new() { Name = Name, Url = Url, Secret = Secret, Symbols = Symbols, PublicOnly = true };
+    public WebhookTarget ToTarget() => new() { Name = Name, Url = Url, Secret = Secret ?? "", Symbols = Symbols, PublicOnly = true };
 }
 
-/// <summary>Stores verified subscriptions independently of process lifetime.</summary>
+/// <summary>Stores public subscriptions independently of process lifetime.</summary>
 public interface IWebhookSubscriptionStore
 {
     /// <summary>Reads all subscriptions, capped by the database at 100 slots.</summary>

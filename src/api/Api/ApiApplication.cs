@@ -32,13 +32,13 @@ public static class ApiApplication
         });
         builder.Services.AddOptions<LiveOptions>().Bind(builder.Configuration.GetSection("Live"))
             .Validate(settings => settings.Feed is "iex" or "sip" or "test", "Live:Feed must be iex, sip, or test.")
-            .Validate(settings => !settings.Enabled || (!string.IsNullOrWhiteSpace(builder.Configuration["Alpaca:Key"])
+            .Validate(settings => !(settings.Enabled || settings.TestEnabled) || (!string.IsNullOrWhiteSpace(builder.Configuration["Alpaca:Key"])
                 && !string.IsNullOrWhiteSpace(builder.Configuration["Alpaca:Secret"])), "Configure Alpaca:Key and Alpaca:Secret before enabling live data.")
             .Validate(settings => settings.Targets.All(target => Uri.TryCreate(target.Url, UriKind.Absolute, out var url)
                 && (url.Scheme == "https" || (url.Scheme == "http" && url.IsLoopback))
                 && url.UserInfo.Length == 0 && url.Fragment.Length == 0 && url.Query.Length == 0
-                && target.Secret.Length >= 32 && target.Symbols.All(symbol => TickerCatalog.All.Contains(symbol))),
-                "Webhook targets need HTTPS (or HTTP loopback), no URL credentials/query, a 32-character signing secret, and known symbols.")
+                && (target.Secret.Length == 0 || target.Secret.Length >= 32) && target.Symbols.All(symbol => TickerCatalog.All.Contains(symbol))),
+                "Webhook targets need HTTPS (or HTTP loopback), no URL credentials/query, known symbols, and an optional signing secret of at least 32 characters.")
             .ValidateOnStart();
         builder.Services.AddHttpClient<IBarRepository, SupabaseBarRepository>(client => client.Timeout = TimeSpan.FromSeconds(20));
         builder.Services.AddHttpClient("webhooks").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -49,11 +49,15 @@ public static class ApiApplication
         builder.Services.AddHostedService<MarketDataService>();
         builder.Services.AddHostedService<WebhookService>();
         builder.Services.AddProblemDetails();
-        builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+        builder.Services.AddCors(options =>
         {
-            string[] origins = builder.Configuration.GetSection("Api:AllowedOrigins").Get<string[]>() ?? [];
-            if (origins.Length > 0) policy.WithOrigins(origins).WithMethods("GET").AllowAnyHeader();
-        }));
+            options.AddDefaultPolicy(policy =>
+            {
+                string[] origins = builder.Configuration.GetSection("Api:AllowedOrigins").Get<string[]>() ?? [];
+                if (origins.Length > 0) policy.WithOrigins(origins).WithMethods("GET").AllowAnyHeader();
+            });
+            options.AddPolicy("public-subscriptions", policy => policy.AllowAnyOrigin().WithMethods("POST", "DELETE").AllowAnyHeader());
+        });
         configure?.Invoke(builder);
         var app = builder.Build();
         app.UseExceptionHandler();
@@ -68,9 +72,11 @@ public static class ApiApplication
             context.Response.Headers.CacheControl = "no-store";
             symbol = symbol.Trim().ToUpperInvariant();
             if (!TickerCatalog.All.Contains(symbol)) return Results.NotFound();
+            bool test = symbol == TickerCatalog.TestSymbol;
+            bool enabled = test ? settings.Value.TestEnabled || (settings.Value.Enabled && settings.Value.Feed == "test") : settings.Value.Enabled;
             var price = state.Get(symbol);
-            return price is null ? Results.NotFound(new { error = "No live trade received for this symbol.", enabled = settings.Value.Enabled })
-                : Results.Ok(new { connected = state.Connected, data = price });
+            return price is null ? Results.NotFound(new { error = "No live trade received for this symbol.", enabled })
+                : Results.Ok(new { connected = test ? state.TestConnected : state.Connected, data = price });
         });
         app.MapGet("/api/v1/webhooks/status", async (LiveState state, IOptions<LiveOptions> settings, WebhookSubscriptions subscriptions, CancellationToken token) =>
         {
@@ -80,6 +86,8 @@ public static class ApiApplication
                 enabled = settings.Value.Enabled,
                 feed = settings.Value.Feed,
                 connected = state.Connected,
+                testEnabled = settings.Value.TestEnabled || (settings.Value.Enabled && settings.Value.Feed == "test"),
+                testConnected = state.TestConnected,
                 receiverCount = settings.Value.Targets.Length + registered.Length,
                 registeredReceiverCount = registered.Length,
                 subscriptionStorageAvailable = subscriptions.StorageAvailable,
@@ -87,9 +95,18 @@ public static class ApiApplication
                 delivery = "best-effort"
             });
         });
-        app.MapPost("/api/v1/webhooks/subscriptions", RegisterWebhookAsync).RequireRateLimiting("subscriptions");
-        app.MapDelete("/api/v1/webhooks/subscriptions/{id:guid}", DeleteWebhookAsync).RequireRateLimiting("subscriptions");
+        app.MapPost("/api/v1/webhooks/subscriptions", RegisterWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
+        app.MapPost("/api/v1/webhooks/test/subscriptions", RegisterTestWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
+        app.MapDelete("/api/v1/webhooks/subscriptions/{id:guid}", DeleteWebhookAsync).RequireRateLimiting("subscriptions").RequireCors("public-subscriptions");
         return app;
+    }
+
+    private static Task<IResult> RegisterTestWebhookAsync(WebhookRegistration input, WebhookSubscriptions subscriptions,
+        HttpContext context, CancellationToken token)
+    {
+        if (input.Symbols?.Any(symbol => !string.Equals(symbol?.Trim(), TickerCatalog.TestSymbol, StringComparison.OrdinalIgnoreCase)) == true)
+            return Task.FromResult<IResult>(Results.Problem("The test endpoint subscribes only to FAKEPACA.", statusCode: 400));
+        return RegisterWebhookAsync(input with { Symbols = [TickerCatalog.TestSymbol] }, subscriptions, context, token);
     }
 
     private static async Task<IResult> RegisterWebhookAsync(WebhookRegistration input, WebhookSubscriptions subscriptions,

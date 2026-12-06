@@ -2,10 +2,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-/// <summary>Public registration input; the receiver preconfigures the supplied signing secret.</summary>
-public sealed record WebhookRegistration(string? Url, string? Secret, string? Name = null, string[]? Symbols = null);
+/// <summary>Public registration input. Only the callback URL is required; signing is optional.</summary>
+public sealed record WebhookRegistration(string? Url, string? Secret = null, string? Name = null, string[]? Symbols = null);
 
-/// <summary>Verified registration response. Save the deletion token; it is only returned once.</summary>
+/// <summary>Registration response. Save the deletion token; it is only returned once.</summary>
 public sealed record WebhookRegistrationResult(Guid Id, string DeletionToken);
 
 /// <summary>A public-safe rejection of a subscription operation.</summary>
@@ -15,8 +15,8 @@ public sealed class WebhookRegistrationException(int statusCode, string message)
     public int StatusCode { get; } = statusCode;
 }
 
-/// <summary>Verifies callback consent and maintains a bounded cache of persistent subscriptions.</summary>
-public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store, IHttpClientFactory clients,
+/// <summary>Maintains public, persistent subscriptions and a bounded delivery cache.</summary>
+public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store,
     ILogger<WebhookSubscriptions> logger) : IDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -49,13 +49,14 @@ public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store, IHttpC
         finally { gate.Release(); }
     }
 
-    /// <summary>Registers only after a signed callback challenge has been echoed by the receiver.</summary>
+    /// <summary>Registers a public callback without a login, API key, or verification challenge.</summary>
     public async Task<WebhookRegistrationResult> RegisterAsync(WebhookRegistration input, CancellationToken token)
     {
-        if (!PublicWebhookDestination.TryParse(input.Url, out var uri) || input.Secret is null || input.Secret.Length is < 32 or > 256
-            || input.Secret.Any(character => character is < '!' or > '~')
+        string? secret = string.IsNullOrEmpty(input.Secret) ? null : input.Secret;
+        if (!PublicWebhookDestination.TryParse(input.Url, out var uri)
+            || (secret is not null && (secret.Length is < 32 or > 256 || secret.Any(character => character is < '!' or > '~')))
             || input.Name?.Length > 100 || input.Name?.Any(char.IsControl) == true || input.Symbols?.Length > TickerCatalog.All.Count)
-            throw new WebhookRegistrationException(400, "Use a public HTTPS URL on port 443 without query/credentials, a 32–256 character printable ASCII secret without spaces, and a name of at most 100 characters.");
+            throw new WebhookRegistrationException(400, "Use a public HTTPS URL on port 443 without query/credentials and a name of at most 100 characters. An optional signing secret must be 32–256 printable ASCII characters without spaces.");
         string[] symbols = (input.Symbols ?? []).Select(symbol => symbol?.Trim().ToUpperInvariant() ?? "").Distinct().ToArray();
         if (symbols.Any(symbol => !TickerCatalog.All.Contains(symbol)))
             throw new WebhookRegistrationException(400, "Unknown symbol in subscription filter.");
@@ -63,7 +64,6 @@ public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store, IHttpC
         // A known URL can never be overwritten by an anonymous registration.
         var current = await store.ReadAsync(token);
         EnsureRoom(current, uri!.AbsoluteUri);
-        await VerifyAsync(uri, input.Secret, token);
 
         await gate.WaitAsync(token);
         try
@@ -74,7 +74,7 @@ public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store, IHttpC
             string deletionToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
             var subscription = new WebhookSubscription(Guid.NewGuid(), slot,
                 string.IsNullOrWhiteSpace(input.Name) ? "subscriber" : input.Name.Trim(), uri.AbsoluteUri,
-                input.Secret, symbols, HashToken(deletionToken));
+                secret, symbols, HashToken(deletionToken));
             if (!await store.InsertAsync(subscription, token))
                 throw new WebhookRegistrationException(409, "Destination or subscription slot already exists; retry if another registration was in progress.");
             cached = [.. current, subscription];
@@ -103,36 +103,6 @@ public sealed class WebhookSubscriptions(IWebhookSubscriptionStore store, IHttpC
     {
         if (rows.Any(row => row.Url == url)) throw new WebhookRegistrationException(409, "This callback URL is already registered.");
         if (rows.Length >= 100) throw new WebhookRegistrationException(409, "Subscription capacity has been reached.");
-    }
-
-    private async Task VerifyAsync(Uri uri, string secret, CancellationToken token)
-    {
-        string challenge = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        string id = Guid.NewGuid().ToString("N");
-        string body = JsonSerializer.Serialize(new { id, type = "webhook.verification", challenge, sentAt = DateTimeOffset.UtcNow });
-        string timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        try
-        {
-            using var client = clients.CreateClient("public-webhooks");
-            using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            request.Headers.Add("X-Ticker-Event-Id", id);
-            request.Headers.Add("X-Ticker-Timestamp", timestamp);
-            request.Headers.Add("X-Ticker-Signature", "sha256=" + WebhookSignature.Compute(secret, timestamp, body));
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            if (response.IsSuccessStatusCode && response.Content.Headers.ContentLength is not > 128)
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-                byte[] buffer = new byte[129];
-                int read = 0, count;
-                while (read < buffer.Length && (count = await stream.ReadAsync(buffer.AsMemory(read), timeout.Token)) != 0) read += count;
-                if (Encoding.UTF8.GetString(buffer, 0, read) == challenge) return;
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException) { }
-        throw new WebhookRegistrationException(400, "Callback verification failed. Verify the signature and return the challenge as plain text within five seconds.");
     }
 
     private static string HashToken(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

@@ -7,10 +7,14 @@ public sealed class LiveState
     private readonly Dictionary<string, LivePrice> latest = [];
     private readonly Dictionary<string, LivePrice> pending = [];
     private bool connected;
+    private bool testConnected;
     private readonly FiveMinuteBarAggregator barAggregator = new();
 
-    /// <summary>Gets or sets whether the upstream stream is authenticated and subscribed.</summary>
+    /// <summary>Gets or sets whether the primary upstream stream is authenticated and subscribed.</summary>
     public bool Connected { get { lock (gate) return connected; } set { lock (gate) connected = value; } }
+
+    /// <summary>Gets or sets whether Alpaca's separate test endpoint is connected.</summary>
+    public bool TestConnected { get { lock (gate) return testConnected; } set { lock (gate) testConnected = value; } }
 
     /// <summary>Gets the latest price for one symbol, or null before a trade arrives.</summary>
     /// <param name="symbol">The symbol to read.</param>

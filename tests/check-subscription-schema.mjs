@@ -8,6 +8,7 @@ await db.exec('create role anon; create role authenticated; create role service_
 // Existing Supabase projects may automatically grant all table privileges on creation.
 await db.exec('alter default privileges in schema public grant all on tables to anon, authenticated, service_role;');
 await db.exec(readFileSync(process.argv[3], 'utf8'));
+await db.exec(readFileSync(process.argv[4], 'utf8'));
 const permissions = await db.query(`select relrowsecurity as rls,
   has_table_privilege('anon','webhook_subscriptions','select') as anonymous,
   has_table_privilege('authenticated','webhook_subscriptions','insert') as authenticated,
@@ -31,6 +32,10 @@ for (const [id, slot, url] of [
   try { await db.query(insert, [id, slot, url, 's'.repeat(32), 'a'.repeat(64)]); } catch { rejected = true; }
   if (!rejected) throw Error('capacity or duplicate constraints failed');
 }
+await db.query('delete from webhook_subscriptions where slot=99');
+await db.query(insert, ['10000000-0000-4000-8000-000000000099', 99, 'https://public.example/webhook', null, 'a'.repeat(64)]);
+const publicRow = await db.query('select secret from webhook_subscriptions where slot=99');
+if (publicRow.rows[0].secret !== null) throw Error('unsigned subscription required a secret');
 const wrong = await db.query("delete from webhook_subscriptions where id=$1 and deletion_token_hash=$2 returning id", ['00000000-0000-4000-8000-000000000000', 'b'.repeat(64)]);
 if (wrong.rows.length !== 0) throw Error('incorrect deletion token removed subscription');
 const removed = await db.query("delete from webhook_subscriptions where id=$1 and deletion_token_hash=$2 returning id", ['00000000-0000-4000-8000-000000000000', 'a'.repeat(64)]);
@@ -42,4 +47,4 @@ for (const role of ['anon', 'authenticated']) {
   if (!rejected) throw Error(`${role} read signing secrets`);
 }
 await db.close();
-console.log('PASS: subscription RLS/grants, hard 100-slot cap, uniqueness, and token-scoped deletion.');
+console.log('PASS: unsigned and signed subscriptions, RLS/grants, hard 100-slot cap, uniqueness, and token-scoped deletion.');

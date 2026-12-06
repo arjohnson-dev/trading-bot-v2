@@ -30,30 +30,40 @@ static class WebhookSubscriptionChecks
         }
 
         var store = new MemorySubscriptions();
-        using var receiver = new ConsentReceiver();
+        using var receiver = new PublicReceiver();
         var factory = new SubscriptionFactory(receiver);
         await using var app = ApiApplication.Build([], builder =>
         {
             builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Live:Enabled"] = "false" });
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Live:Enabled"] = "false", ["Live:TestEnabled"] = "false" });
             builder.Services.AddSingleton<IWebhookSubscriptionStore>(store);
             builder.Services.AddSingleton<IHttpClientFactory>(factory);
         });
         await app.StartAsync();
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         const string path = "/api/v1/webhooks/subscriptions";
+        using (var preflight = new HttpRequestMessage(HttpMethod.Options, path))
+        {
+            preflight.Headers.Add("Origin", "https://any-project.example");
+            preflight.Headers.Add("Access-Control-Request-Method", "POST");
+            preflight.Headers.Add("Access-Control-Request-Headers", "content-type");
+            using var response = await http.SendAsync(preflight);
+            Check(response.IsSuccessStatusCode && response.Headers.GetValues("Access-Control-Allow-Origin").Single() == "*",
+                "public browser registration requires a configured CORS origin");
+            Check(!response.Headers.Contains("Access-Control-Allow-Credentials"), "public subscription CORS enabled browser credentials");
+        }
         var registration = new { url = "https://subscriber.example/webhooks/ticker", secret = Secret, name = "my-project", symbols = new[] { "nvda", "NVDA" } };
         using var accepted = await http.PostAsJsonAsync(path, registration);
-        Check(accepted.StatusCode == HttpStatusCode.Created, "anonymous verified registration failed: " + await accepted.Content.ReadAsStringAsync());
+        Check(accepted.StatusCode == HttpStatusCode.Created, "public registration failed: " + await accepted.Content.ReadAsStringAsync());
         using var receipt = JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
         Guid id = receipt.RootElement.GetProperty("id").GetGuid();
         string deletionToken = receipt.RootElement.GetProperty("deletionToken").GetString()!;
         Check(accepted.Headers.CacheControl?.NoStore == true && deletionToken.Length == 64, "registration receipt protection");
         Check(store.Rows.Single().Symbols.SequenceEqual(new[] { "NVDA" }) && store.Rows.Single().DeletionTokenHash != deletionToken, "normalization or deletion token hashing");
-        Check(receiver.Verifications == 1 && !receiver.LastBody.Contains(Secret), "verification leaked signing secret");
+        Check(receiver.Deliveries == 0 && !factory.Names.Contains("public-webhooks"), "registration attempted an outbound verification challenge");
 
         using (var duplicate = await http.PostAsJsonAsync(path, registration)) Check(duplicate.StatusCode == HttpStatusCode.Conflict, "duplicate URL overwritten");
-        Check(receiver.Verifications == 1 && store.Rows.Count == 1, "duplicate registration changed receiver");
+        Check(receiver.Deliveries == 0 && store.Rows.Count == 1, "duplicate registration changed receiver");
         foreach (string url in new[] { "http://receiver.example/", "https://127.0.0.1/", "https://2130706433/", "https://[::1]/",
             "https://[::ffff:127.0.0.1]/", "https://receiver.example:8443/", "https://user:pass@receiver.example/", "https://receiver.example/?token=x" })
         {
@@ -64,15 +74,6 @@ static class WebhookSubscriptionChecks
             Check(invalid.StatusCode == HttpStatusCode.BadRequest, "short signing secret accepted");
         using (var invalid = await http.PostAsJsonAsync(path, new { url = "https://receiver.example/", secret = Secret, symbols = new[] { "INVALID" } }))
             Check(invalid.StatusCode == HttpStatusCode.BadRequest, "unknown symbol accepted");
-        receiver.BadEcho = true;
-        using (var unverified = await http.PostAsJsonAsync(path, new { url = "https://other.example/ticker", secret = Secret }))
-            Check(unverified.StatusCode == HttpStatusCode.BadRequest, "unverified receiver registered");
-        receiver.BadEcho = false;
-        receiver.Redirect = true;
-        using (var redirected = await http.PostAsJsonAsync(path, new { url = "https://redirect.example/ticker", secret = Secret }))
-            Check(redirected.StatusCode == HttpStatusCode.BadRequest, "redirecting receiver registered");
-        receiver.Redirect = false;
-        Check(store.Rows.Count == 1, "failed verification left persisted registrations");
         store.Unavailable = true;
         using (var outage = await http.PostAsJsonAsync(path, new { url = "https://outage.example/", secret = Secret }))
         {
@@ -82,7 +83,7 @@ static class WebhookSubscriptionChecks
         store.Unavailable = false;
 
         // A fresh registry reads the persisted registration, independent of the registering process's cache.
-        using var restarted = new WebhookSubscriptions(store, factory, NullLogger<WebhookSubscriptions>.Instance);
+        using var restarted = new WebhookSubscriptions(store, NullLogger<WebhookSubscriptions>.Instance);
         Check((await restarted.GetTargetsAsync(CancellationToken.None)).Single().PublicOnly, "persisted subscription did not survive registry restart");
         var state = new LiveState();
         state.Accept("[{\"T\":\"t\",\"S\":\"NVDA\",\"p\":123,\"s\":1,\"t\":\"2026-12-06T14:00:00Z\"}]", "iex");
@@ -115,6 +116,41 @@ static class WebhookSubscriptionChecks
         }
         using (var oversized = await http.PostAsync(path, new StringContent(JsonSerializer.Serialize(new { name = new string('x', 20000) }), Encoding.UTF8, "application/json")))
             Check(oversized.StatusCode == HttpStatusCode.RequestEntityTooLarge, "registration request body unbounded");
+        const string testPath = "/api/v1/webhooks/test/subscriptions";
+        using (var rejected = await http.PostAsJsonAsync(testPath, registration))
+            Check(rejected.StatusCode == HttpStatusCode.BadRequest, "test subscription accepted production symbols");
+        using (var testRegistration = await http.PostAsJsonAsync(testPath, new { url = "https://test-receiver.example/ticker" }))
+        {
+            Check(testRegistration.StatusCode == HttpStatusCode.Created, "test subscription endpoint failed");
+            Check(store.Rows.Single().Symbols.SequenceEqual(new[] { "FAKEPACA" }), "test subscription was not pinned to FAKEPACA");
+            Check(store.Rows.Single().Secret is null, "URL-only test subscription unexpectedly requires a signing secret");
+            state.Accept("[{\"T\":\"t\",\"S\":\"FAKEPACA\",\"p\":100,\"s\":1,\"t\":\"2026-12-06T14:00:00Z\"}]", "test");
+            using var testRegistry = new WebhookSubscriptions(store, NullLogger<WebhookSubscriptions>.Instance);
+            using var worker = new WebhookService(Options.Create(new LiveOptions { Enabled = false, TestEnabled = true, Feed = "iex" }),
+                state, factory, NullLogger<WebhookService>.Instance, testRegistry);
+            await worker.StartAsync(CancellationToken.None);
+            for (int attempt = 0; attempt < 30 && receiver.Deliveries < 2; attempt++) await Task.Delay(100);
+            await worker.StopAsync(CancellationToken.None);
+            Check(receiver.Deliveries == 2, "test-only stream did not dispatch when primary live ingestion was disabled");
+            Check(receiver.UnsignedDeliveries == 1, "URL-only receiver did not receive an unsigned webhook");
+            using var lastDelivery = JsonDocument.Parse(receiver.LastBody);
+            Check(lastDelivery.RootElement.GetProperty("data")[0].GetProperty("symbol").GetString() == "FAKEPACA", "test receiver got production data");
+            using var testReceipt = JsonDocument.Parse(await testRegistration.Content.ReadAsStringAsync());
+            using var delete = new HttpRequestMessage(HttpMethod.Delete, path + "/" + testReceipt.RootElement.GetProperty("id").GetGuid());
+            delete.Headers.Add("X-Subscription-Token", testReceipt.RootElement.GetProperty("deletionToken").GetString());
+            using var deleted = await http.SendAsync(delete);
+            Check(deleted.StatusCode == HttpStatusCode.NoContent, "could not remove public test subscription");
+        }
+        using (var publicRegistration = await http.PostAsJsonAsync(path, new { url = "https://public-receiver.example/ticker" }))
+        {
+            Check(publicRegistration.StatusCode == HttpStatusCode.Created && store.Rows.Single().Secret is null
+                && store.Rows.Single().Symbols.Length == 0, "normal URL-only subscription failed");
+            using var registry = new WebhookSubscriptions(store, NullLogger<WebhookSubscriptions>.Instance);
+            using var worker = new WebhookService(Options.Create(new LiveOptions()), state, factory, NullLogger<WebhookService>.Instance, registry);
+            await worker.DeliverAsync((await registry.GetTargetsAsync(CancellationToken.None)).Single(),
+                [new LivePrice("iex", "NVDA", 123, 1, DateTimeOffset.UtcNow)], CancellationToken.None);
+            Check(receiver.UnsignedDeliveries == 2, "public production receiver did not receive unsigned data");
+        }
         bool limited = false;
         for (int attempt = 0; attempt < 31; attempt++)
         {
@@ -124,7 +160,7 @@ static class WebhookSubscriptionChecks
         Check(limited, "public subscription endpoint has no rate limit");
         await app.StopAsync();
         await CheckStorageApiAsync();
-        Console.WriteLine("PASS: anonymous subscription consent, persistence, public-only transport, live dynamic delivery, secret protection, unsubscribe, request limits and rate limits.");
+        Console.WriteLine("PASS: URL-only registration without challenges, optional signed delivery, public unsigned production/test webhooks, persistence, private-address rejection, unsubscribe and request/rate limits.");
     }
 
     private static async Task CheckStorageApiAsync()
@@ -143,6 +179,11 @@ static class WebhookSubscriptionChecks
         handler.Conflict = true;
         Check(!await storage.InsertAsync(row, CancellationToken.None), "storage conflict overwritten");
         Check(await storage.DeleteAsync(row.Id, row.DeletionTokenHash, CancellationToken.None), "storage deletion response not parsed");
+        using var publicHandler = new StorageHandler(row with { Secret = null });
+        using var publicClient = new HttpClient(publicHandler);
+        var publicStorage = new SupabaseWebhookSubscriptionStore(publicClient, configuration);
+        Check((await publicStorage.ReadAsync(CancellationToken.None)).Single().ToTarget().Secret == "", "unsigned storage row could not be read");
+        Check(await publicStorage.InsertAsync(row with { Secret = null }, CancellationToken.None), "unsigned row could not be inserted");
     }
 
     private sealed class StorageHandler(WebhookSubscription row) : HttpMessageHandler
@@ -188,23 +229,19 @@ static class WebhookSubscriptionChecks
         public HttpClient CreateClient(string name) { Names.Add(name); return new(handler, disposeHandler: false); }
     }
 
-    private sealed class ConsentReceiver : HttpMessageHandler
+    private sealed class PublicReceiver : HttpMessageHandler
     {
-        public int Verifications, Deliveries;
-        public bool BadEcho, Redirect;
+        public int Deliveries, UnsignedDeliveries;
         public string LastBody = "";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             LastBody = await request.Content!.ReadAsStringAsync(token);
             string timestamp = request.Headers.GetValues("X-Ticker-Timestamp").Single();
-            Check(request.Headers.GetValues("X-Ticker-Signature").Single() == "sha256=" + WebhookSignature.Compute(Secret, timestamp, LastBody), "invalid subscription delivery signature");
+            if (request.Headers.TryGetValues("X-Ticker-Signature", out var signatures))
+                Check(signatures.Single() == "sha256=" + WebhookSignature.Compute(Secret, timestamp, LastBody), "invalid optional subscription delivery signature");
+            else Interlocked.Increment(ref UnsignedDeliveries);
             using var payload = JsonDocument.Parse(LastBody);
-            if (payload.RootElement.GetProperty("type").GetString() == "webhook.verification")
-            {
-                Verifications++;
-                if (Redirect) return new(HttpStatusCode.Redirect) { Headers = { Location = new Uri("http://127.0.0.1/") } };
-                return new(HttpStatusCode.OK) { Content = new StringContent(BadEcho ? "wrong-challenge" : payload.RootElement.GetProperty("challenge").GetString()!) };
-            }
+            Check(payload.RootElement.GetProperty("type").GetString() == "ticker.updated", "receiver was sent an unnecessary verification challenge");
             Interlocked.Increment(ref Deliveries);
             return new(HttpStatusCode.NoContent);
         }
