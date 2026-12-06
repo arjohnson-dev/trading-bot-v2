@@ -10,7 +10,9 @@ Alpaca --minute bars/corrections--> five-minute aggregation --> Supabase five_mi
 
 The five-minute 2026 backfill remains isolated in [tools/Backfill2026](tools/Backfill2026/README.md). Normal startup cannot execute it, and the old `--backfill-2026` argument is rejected. No backfill or gap recovery runs automatically.
 
-The owner-requested replacement imported **1,006,349 five-minute bars** for all 25 stocks after clearing the original one-minute data. Database size fell from approximately **753 MB to 183 MB**. `FAKEPACA` remains excluded from storage.
+The replacement import completed on December 5, 2026 with **1,006,349 five-minute bars** for all 25 stocks after clearing the original one-minute data. Database size at verification fell from approximately **753 MB to 183 MB**. These are snapshots of that import, not fixed limits. `FAKEPACA` remains excluded from storage.
+
+The import covers 2026 year-to-date: January 1, 2026 at `00:00:00Z` through the exclusive cutoff `2026-12-06T00:35:00Z` (December 5 at 7:35 PM in America/Indianapolis). It contains available source bars within that window, not future data for the remainder of 2026. Live collection can append rows afterward; rows are not automatically expired and no database-size cap is enforced by the application.
 
 ## Start the API
 
@@ -30,11 +32,30 @@ curl.exe "http://localhost:5000/api/v1/tickers/NVDA/latest"
 curl.exe "http://localhost:5000/api/v1/tickers/NVDA/bars?limit=10"
 ```
 
-To use another listening URL, pass `--urls http://127.0.0.1:5001` after `--`. Keep the default loopback binding for local work. When deploying, configure your hosting, HTTPS, and access controls for your personal projects. This app does not issue consumer API keys or implement user login.
+To use another listening URL:
+
+```powershell
+dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --urls http://127.0.0.1:5001
+```
+
+Keep the default loopback binding for local work. When deploying, configure your hosting, HTTPS, and access controls for your personal projects. This app does not issue consumer API keys or implement user login.
 
 ## Configuration and secrets
 
-[appsettings.json](trading-bot-v2/appsettings.json) contains nonsecret defaults. .NET user secrets override those defaults; environment variables override user secrets; command-line configuration overrides both. Environment names use double underscores, such as `Live__Enabled`.
+[appsettings.json](trading-bot-v2/appsettings.json) contains nonsecret defaults. For the HTTP host, .NET user secrets override those defaults; environment variables override user secrets; command-line configuration overrides both. Environment names use double underscores, such as `Live__Enabled`. The host loads settings from the compiled/published output directory, where the build copies `appsettings.json`.
+
+| Setting | Default | Used for |
+| --- | --- | --- |
+| `Urls` | `http://localhost:5000` | Listening address |
+| `Supabase:Url` | Unset | HTTPS project root URL for history and live-bar persistence |
+| `Supabase:SecretKey` | Unset | Server-side Data API access |
+| `Alpaca:Key`, `Alpaca:Secret` | Unset | Required when live ingestion is enabled |
+| `Live:Enabled` | `false` | Enable upstream connection and production-bar persistence |
+| `Live:Feed` | `iex` | `iex`, `sip`, or `test` |
+| `Live:Targets` | Empty array | Outbound receiver configurations |
+| `Api:AllowedOrigins` | Empty array | Exact browser origins allowed by CORS |
+
+Invalid live feed settings, missing Alpaca credentials when enabling live ingestion, and invalid receiver configurations prevent startup with a configuration error. Historical storage configuration is checked when used; it does not prevent catalog/liveness startup.
 
 The existing local Alpaca and Supabase secrets are reused. If setting up another machine:
 
@@ -99,7 +120,7 @@ curl.exe "http://localhost:5000/api/v1/tickers/NVDA/bars?feed=sip&from=2026-12-0
 
 `from` must precede `to` when both are supplied. Use `Z` for UTC; URL-encode `+` in positive offsets. Bounds can span any stored history; there is no automatic download when a range is empty.
 
-Example response with illustrative prices:
+Example response with illustrative prices for a request using **`limit=1`**:
 
 ```json
 {
@@ -117,9 +138,15 @@ Example response with illustrative prices:
 }
 ```
 
-The array is newest first. `timestamp` identifies the five-minute interval start. Prices are decimal values, `volume` is shares, and `trade_count` is the number of trades. VWAP may be null. Stored backfill prices are raw/unadjusted. There are no fabricated rows for minutes without source bars.
+The array is newest first. `timestamp` identifies the UTC-aligned five-minute interval start, such as `20:50:00Z` or `20:55:00Z`. Prices are decimal values, `volume` is shares, and `trade_count` is the number of trades. VWAP may be null. Stored backfill prices are raw/unadjusted. There are no fabricated rows for five-minute intervals without source bars. History has a fixed `5Min` timeframe; no query option changes it to one-minute bars.
 
 For the next page, keep the same symbol/feed/from/limit and set `to` to the URL-encoded `nextTo`. The exclusive upper bound avoids repeating the boundary bar. Stop when `nextTo` is null. When exactly a full final page is returned, the cursor may lead to one additional empty page; no records are lost. Reverse the returned array if your chart expects oldest-first data.
+
+For example, retrieve older rows after the sample cursor above:
+
+```powershell
+curl.exe "http://localhost:5000/api/v1/tickers/NVDA/bars?feed=sip&from=2026-12-04T14%3A30%3A00Z&to=2026-12-04T20%3A55%3A00Z&limit=1"
+```
 
 ### Latest stored five-minute bar versus live price
 
@@ -160,9 +187,16 @@ dotnet run --project trading-bot-v2/trading-bot-v2.csproj
 
 Live feeds are `iex`, `sip`, or `test`. IEX is the default production choice; feed access depends on your Alpaca account. SIP history from the completed import remains available independently of live SIP entitlement. The same service subscribes to all 25 production stocks and maintains one connection, reconnecting after interruptions. Avoid running multiple processes against an account with a one-stream connection limit. See [Alpaca's stock-stream documentation](https://docs.alpaca.markets/us/docs/real-time-stock-pricing-data).
 
-Production subscriptions include trades, source one-minute bars, and late corrections. Source minutes are aggregated in process memory into five-minute OHLCV bars; only five-minute rows are upserted into Supabase using `(feed, symbol, timestamp)`. Open/close use the first/last source minute, high/low use the extrema, volume/trade counts are summed, and VWAP is weighted by source volume. Corrections replace their source minute before recomputing the aggregate. Closed buckets are flushed with one minute of grace; source minutes are retained in memory for only one hour. Startup and reconnect intervals that were only partially observed are skipped. Live IEX bars do not overwrite historical SIP bars; query `feed=iex` to read them. Storage failures receive three attempts, then log a dropped-batch error. Disconnections and exhausted writes can leave history gaps; automatic historical recovery remains disabled.
+Production subscriptions include trades, source one-minute bars, and late corrections. Source minutes are aggregated in process memory into five-minute OHLCV bars; only five-minute rows are upserted into Supabase using `(feed, symbol, timestamp)`.
 
-No receiver is configured yet, as requested. Enabling the feed without receivers updates the live cache and stores production bars, but sends no outbound webhooks.
+- Open/close use the first/last source minute, high/low use the extrema, and volume/trade counts are summed. VWAP is weighted by source volume; it is null if positive-volume inputs lack VWAP or the total volume is zero.
+- Corrections replace their source minute before recomputing the aggregate. Source minutes are retained in memory for approximately one hour; older corrections are ignored after eviction.
+- Closed buckets are flushed with one minute of grace. For example, the `14:30Z`–`14:35Z` interval becomes eligible around `14:36Z`, rather than immediately at `14:35Z`.
+- Startup and reconnect intervals that were only partially observed are skipped. Restarting clears the in-memory aggregation state.
+- Live IEX bars do not overwrite historical SIP bars; query `feed=iex` to read them.
+- Storage failures receive three attempts, then log a dropped-batch error. Disconnections and exhausted writes can leave history gaps; automatic historical recovery remains disabled.
+
+The checked-in defaults configure no receivers. Enabling the feed without receivers updates the live cache and stores production bars, but sends no outbound webhooks.
 
 For an always-available connection test, choose `Live:Feed=test` and enable live data. Only `FAKEPACA` is subscribed, and test data is never persisted. Inspect `/api/v1/tickers/FAKEPACA/live`. Change the feed back to `iex` before production use.
 
@@ -172,7 +206,7 @@ Webhooks are **server-to-server POST requests**. A browser does not receive a we
 
 Receivers are trusted server configuration, not public registrations. There is no unauthenticated POST endpoint for creating destinations. The API never returns receiver URLs or signing secrets.
 
-### Configure your future receiver
+### Configure a receiver
 
 Once that project has an HTTPS endpoint, set:
 
@@ -226,7 +260,20 @@ A working reference receiver is included at [examples/webhook-receiver.mjs](exam
 - Return success promptly after accepting the event. A receiver can process a request before a sender timeout, so duplicates are possible.
 - After exhausted attempts, the batch is logged and dropped. Delivery is best-effort, with no persistent outbox, restart replay, or exactly-once guarantee.
 
-`GET /api/v1/webhooks/status` returns enabled/feed/connected state, receiver count, one-second interval, and `delivery: "best-effort"`. It is connection/configuration status, not a delivery audit log.
+`GET /api/v1/webhooks/status` returns enabled/feed/connected state, receiver count, one-second interval, and `delivery: "best-effort"`. With the checked-in defaults:
+
+```json
+{
+  "enabled": false,
+  "feed": "iex",
+  "connected": false,
+  "receiverCount": 0,
+  "intervalSeconds": 1,
+  "delivery": "best-effort"
+}
+```
+
+This is connection/configuration status, not a delivery audit log. `connected: true` does not establish that storage writes or receiver deliveries are succeeding.
 
 ## Website example: read stored prices
 
@@ -263,7 +310,17 @@ dotnet run --project tests/ApiChecks/ApiChecks.csproj
 dotnet run --project tests/BackfillChecks/BackfillChecks.csproj
 ```
 
-`ApiChecks` hosts the real routes with fake storage and verifies validation, pagination, CORS, outages, live coalescing, corrections, webhook filtering/signatures/retries. `BackfillChecks` uses fake HTTP only and never runs a real import.
+`ApiChecks` hosts the real routes with fake storage and verifies validation, pagination, CORS, outages, live coalescing, five-minute OHLCV/VWAP aggregation, correction replacement, partial reconnect exclusion, and webhook filtering/signatures/retries. `BackfillChecks` uses fake HTTP only and checks `5Min` requests, interrupted-import replay, row-count verification, and completed-job skipping; it never runs a real import.
+
+An optional isolated schema check uses [tests/check-schema.mjs](tests/check-schema.mjs) with a temporary npm installation of `@electric-sql/pglite`. Pass the npm installation directory, the original schema migration, and the replacement migration in that order:
+
+```powershell
+$schemaCheckPath = Join-Path $env:TEMP 'trading-bot-sql-validation'
+npm install --prefix $schemaCheckPath @electric-sql/pglite --no-audit --no-fund
+node tests/check-schema.mjs $schemaCheckPath supabase/migrations/20261206000555_backfill_minute_bars.sql supabase/migrations/20261206005149_replace_one_minute_with_five_minute_bars.sql
+```
+
+This checks reset behavior, five-minute timestamp enforcement, upserts, and access controls in an in-memory database. It does not apply either migration to Supabase.
 
 With your existing Alpaca secrets and Node.js installed, this smoke test launches temporary loopback sender/receiver processes, connects to the real test feed, verifies a signed delivery, checks the live cache, and shuts both processes down:
 
@@ -280,7 +337,7 @@ dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --list-tickers
 dotnet run --project trading-bot-v2/trading-bot-v2.csproj -- --test-connection
 ```
 
-The second command runs a bounded, single-trade `FAKEPACA` connection check and exits. XML IntelliSense documentation remains enabled for public C# APIs.
+The second command runs a bounded, single-trade `FAKEPACA` connection check and exits. That legacy connection-check path reads Alpaca credentials from .NET user secrets only; the HTTP host and standalone recovery tool also support environment variables. XML IntelliSense documentation remains enabled for public C# APIs.
 
 ## Troubleshooting
 
@@ -295,6 +352,8 @@ The second command runs a bounded, single-trade `FAKEPACA` connection check and 
 | Receiver returns 401 | Same secret on both sides, raw bytes preserved, timestamp tolerance and clock synchronization |
 | Browser fails while curl works | Configure the browser's exact origin and use HTTPS consistently |
 | Gaps after outage | Live persistence is bounded-retry; the archived historical import never runs automatically |
+| A new five-minute bar is not visible at the boundary | Persistence waits one minute after the interval closes; startup/reconnect partial intervals are skipped |
+| Database size grows again | Live collection appends five-minute rows; there is no automatic expiration or size cap |
 
 ## Project layout
 
@@ -302,7 +361,9 @@ The second command runs a bounded, single-trade `FAKEPACA` connection check and 
 | --- | --- |
 | [ApiApplication.cs](trading-bot-v2/Api/ApiApplication.cs) | HTTP host, validation, CORS, and routes |
 | [SupabaseBarRepository.cs](trading-bot-v2/Api/SupabaseBarRepository.cs) | Stored history reads and live-bar upserts |
+| [FiveMinuteBar.cs](trading-bot-v2/Api/FiveMinuteBar.cs) | Five-minute bar model and repository contract |
 | [MarketDataService.cs](trading-bot-v2/Live/MarketDataService.cs) | Live connection, reconnects, and production-bar persistence |
+| [FiveMinuteBarAggregator.cs](trading-bot-v2/Live/FiveMinuteBarAggregator.cs) | Bounded source-minute aggregation and late corrections |
 | [LiveState.cs](trading-bot-v2/Live/LiveState.cs) | Latest-price cache and bounded batch coalescing |
 | [WebhookService.cs](trading-bot-v2/Live/WebhookService.cs) | Signed outbound delivery and retries |
 | [tools/Backfill2026](tools/Backfill2026/README.md) | Archived, disabled-by-default recovery tool |
